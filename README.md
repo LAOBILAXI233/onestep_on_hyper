@@ -1,5 +1,5 @@
-# VanStep
-
+# VanStep-多任务增强插件
+![alt text](icon-1.png)
 [![Android](https://img.shields.io/badge/Android-15%20%7C%2016-3DDC84?logo=android&logoColor=white)](#环境要求)
 [![HyperOS](https://img.shields.io/badge/HyperOS-2.0%20%7C%203.0-FF6900)](#环境要求)
 [![许可证](https://img.shields.io/badge/license-GPL--3.0-blue.svg)](LICENSE)
@@ -11,7 +11,7 @@
 ## 环境要求
 
 - 需要支持 libxposed API 102 的 Xposed 框架。Android 15／16 上的 HyperOS 2／3 是主要适配环境。
-- Android 12／12L（API 31／32）已有实时窗口和前台任务入场的兼容路径。MIUI 13 各版本的桌面手势和最近任务还需要上机验证。Android 11 待适配。
+- Android 12／12L（API 31／32）已有实时窗口和前台任务入场的兼容路径。miui14未尝不可。
 
 ## 安装
 
@@ -37,7 +37,7 @@
 - **上角斜滑没反应**。先确认 LSPosed 支持 API 102，再看诊断页里的系统框架有没有加载 VanStep。
 - **工作台打开了，窗口却没画面**。在日志里找 `Native workspace registered in system_server`，确认窗口服务已经注册。再找 `Settled native slots`，对照任务 ID、槽位和焦点。
 
-还卡着的话，欢迎提 [Issue](https://github.com/LAOBILAXI233/onestep_on_hyper/issues)。带上机型、Android 和 ROM 版本、桌面版本、LSPosed 版本，以及哪一步出了问题。装了框架增强包也请注明。截图或录屏能帮助看清现象，诊断页导出的日志则方便定位代码。
+还卡着的话，欢迎提 [Issue](https://github.com/LAOBILAXI233/onestep_on_hyper/issues)。带上机型、Android 和 ROM 版本、桌面版本、LSPosed 版本，以及哪一步出了问题。截图或录屏能帮助看清现象，诊断页导出的日志则方便定位代码。
 
 ## 构建与开发
 
