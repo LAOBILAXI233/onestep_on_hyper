@@ -1,5 +1,10 @@
 package com.hyper.onestep.ui.settings
 
+import android.graphics.ImageDecoder
+import android.graphics.drawable.AnimatedImageDrawable
+import android.graphics.drawable.Drawable
+import android.util.Log
+import android.widget.ImageView
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -17,6 +22,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -26,14 +32,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import android.graphics.ImageDecoder
-import android.graphics.drawable.Animatable
-import android.widget.ImageView
 import androidx.compose.ui.viewinterop.AndroidView
 import com.hyper.onestep.BuildConfig
 import com.hyper.onestep.R
@@ -45,6 +49,10 @@ import com.leaf.hyperdragshare.codex.rememberDragShareBarBackdrop
 import com.leaf.hyperdragshare.codex.rememberDragShareCardBackdrop
 import com.leaf.hyperdragshare.codex.rememberDragShareGlassColors
 import com.leaf.hyperdragshare.codex.BackNavigationIcon
+import java.io.IOException
+import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.CardDefaults
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
@@ -56,6 +64,25 @@ import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.blur.layerBackdrop
+
+private val aboutAnimations = intArrayOf(
+    R.drawable.van_step_about,
+    R.drawable.van_step_about_01,
+    R.drawable.van_step_about_02,
+    R.drawable.van_step_about_03,
+    R.drawable.van_step_about_04,
+    R.drawable.van_step_about_05,
+    R.drawable.van_step_about_06,
+    R.drawable.van_step_about_07,
+    R.drawable.van_step_about_08,
+    R.drawable.van_step_about_09,
+    R.drawable.van_step_about_10,
+    R.drawable.van_step_about_11,
+    R.drawable.van_step_about_12,
+    R.drawable.van_step_about_13,
+    R.drawable.van_step_about_14,
+    R.drawable.van_step_about_15,
+)
 
 private data class VanStepRepoLink(
     val name: String,
@@ -73,7 +100,7 @@ private val VAN_STEP_REPO_SECTIONS = listOf(
         title = "项目",
         links = listOf(
             VanStepRepoLink(
-                "Van Step",
+                "VanStep",
                 "当前项目 · onestep_on_hyper",
                 "https://github.com/LAOBILAXI233/onestep_on_hyper",
             ),
@@ -241,32 +268,19 @@ private fun VanStepAboutContent(
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             val iconProgress = aboutFadeProgress(scrollProgress, 0.35f, 0.50f)
-            AndroidView(
-                factory = { ctx ->
-                    ImageView(ctx).apply {
-                        scaleType = ImageView.ScaleType.CENTER_CROP
-                        val drawable = ImageDecoder.decodeDrawable(
-                            ImageDecoder.createSource(ctx.resources, R.drawable.van_step_about),
-                        )
-                        setImageDrawable(drawable)
-                        (drawable as? Animatable)?.start()
-                    }
-                },
+            VanStepAboutAnimation(
+                visible = iconProgress < 1f,
                 modifier = Modifier
-                    .size(100.dp)
                     .clipToBounds()
                     .graphicsLayer {
                         alpha = 1f - iconProgress
                         scaleX = 1f - iconProgress * 0.05f
                         scaleY = 1f - iconProgress * 0.05f
                     },
-                onRelease = { imageView ->
-                    (imageView.drawable as? Animatable)?.stop()
-                },
             )
             val nameProgress = aboutFadeProgress(scrollProgress, 0.20f, 0.35f)
             Text(
-                text = "Van Step",
+                text = "VanStep",
                 modifier = Modifier
                     .padding(top = 12.dp, bottom = 5.dp)
                     .graphicsLayer {
@@ -349,7 +363,7 @@ private fun VanStepAboutContent(
             }
             item(key = "van-step-about-footer") {
                 Text(
-                    text = "© 2026 · Van Step · GPL-3.0",
+                    text = "© 2026 · VanStep · GPL-3.0",
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(bottom = paddingValues.calculateBottomPadding() + 24.dp),
@@ -360,6 +374,57 @@ private fun VanStepAboutContent(
             }
         }
     }
+}
+
+@Composable
+private fun VanStepAboutAnimation(visible: Boolean, modifier: Modifier = Modifier) {
+    val resource = remember { aboutAnimations.random() }
+    val context = LocalContext.current
+    val size = 100.dp
+    val maxPixels = with(LocalDensity.current) { size.roundToPx() }.coerceAtLeast(1)
+    val drawable by produceState<Drawable?>(null, context, resource, maxPixels) {
+        value = withContext(Dispatchers.IO) {
+            try {
+                val source = ImageDecoder.createSource(context.resources, resource)
+                ImageDecoder.decodeDrawable(source) { decoder, info, _ ->
+                    val (width, height) = info.size.let { it.width to it.height }
+                    val longestSide = maxOf(width, height)
+                    if (longestSide > maxPixels) {
+                        val scale = maxPixels.toFloat() / longestSide
+                        decoder.setTargetSize(
+                            (width * scale).roundToInt().coerceAtLeast(1),
+                            (height * scale).roundToInt().coerceAtLeast(1),
+                        )
+                    }
+                }.also {
+                    (it as? AnimatedImageDrawable)?.repeatCount = AnimatedImageDrawable.REPEAT_INFINITE
+                }
+            } catch (error: IOException) {
+                Log.w("VanStepAbout", "Cannot decode about animation", error)
+                context.getDrawable(R.mipmap.ic_launcher)
+            }
+        }
+    }
+
+    AndroidView(
+        factory = { ImageView(it).apply { scaleType = ImageView.ScaleType.FIT_CENTER } },
+        modifier = Modifier.size(size).then(modifier),
+        update = { imageView ->
+            if (imageView.drawable !== drawable) {
+                (imageView.drawable as? AnimatedImageDrawable)?.stop()
+                imageView.setImageDrawable(drawable)
+            }
+            val animation = imageView.drawable as? AnimatedImageDrawable
+            if (animation != null) {
+                if (visible && !animation.isRunning) animation.start()
+                if (!visible && animation.isRunning) animation.stop()
+            }
+        },
+        onRelease = { imageView ->
+            (imageView.drawable as? AnimatedImageDrawable)?.stop()
+            imageView.setImageDrawable(null)
+        },
+    )
 }
 
 private fun aboutFadeProgress(progress: Float, start: Float, end: Float): Float =

@@ -1,15 +1,22 @@
 package com.hyper.onestep.ui.media;
 
+import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.app.PendingIntent;
 import android.content.ComponentName;
 import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
 import android.graphics.Color;
+import android.graphics.Rect;
 import android.graphics.Typeface;
+import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.InsetDrawable;
+import android.graphics.drawable.RippleDrawable;
+import android.graphics.drawable.TransitionDrawable;
 import android.media.MediaDescription;
 import android.media.MediaMetadata;
 import android.media.Rating;
@@ -27,7 +34,6 @@ import android.util.Log;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
-import android.view.ViewParent;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -40,7 +46,7 @@ import com.hyper.onestep.MediaNotificationListenerService;
 import com.hyper.onestep.R;
 import com.hyper.onestep.feature.media.MediaSessionCoordinator;
 import com.hyper.onestep.system.root.ShellCommandResult;
-import com.hyper.onestep.ui.widget.AspectRatioImageView;
+import androidx.core.graphics.ColorUtils;
 
 import java.util.List;
 import java.util.Locale;
@@ -62,7 +68,6 @@ public final class MediaPlaybackPanel implements AutoCloseable {
     private static final int DEFERRED_MEDIA_SESSION_REFRESH = 1;
     private static final int DEFERRED_MEDIA_UI_REFRESH = 1 << 1;
     private static final int DEFERRED_PLAYLIST_REFRESH = 1 << 2;
-    private static final int TOP_COMPONENT_BACKGROUND_COLOR = 0xc0000000;
     private static final int MEDIA_SOURCE_LABEL_MAX_CHARACTERS = 5;
     private static final String TAG = "VanStep";
 
@@ -76,15 +81,19 @@ public final class MediaPlaybackPanel implements AutoCloseable {
     private MediaNotificationListenerService.MediaNotificationSnapshot activeMediaNotification;
     private MediaSessionCoordinator mediaSessionCoordinator;
     private MediaController activeMediaController;
+    private LinearLayout mediaCardView;
     private ImageView mediaArtworkView;
     private TextView mediaTitleView;
     private TextView mediaArtistView;
     private ImageView mediaFavoriteView;
-    private TextView mediaPlayPauseView;
+    private ImageView mediaPlayPauseView;
     private TextView mediaElapsedTimeView;
     private TextView mediaDurationView;
     private View mediaProgressFill;
     private ImageView mediaSourceAppIconView;
+    private Bitmap displayedArtwork;
+    private boolean playingIcon;
+    private float progressFraction;
     private PopupWindow mediaSourcePopup;
     private FrameLayout playlistPanel;
     private ScrollView playlistScrollView;
@@ -103,159 +112,214 @@ public final class MediaPlaybackPanel implements AutoCloseable {
 
     public View createView() {
         LinearLayout player = new LinearLayout(activity);
-        player.setOrientation(LinearLayout.HORIZONTAL);
-        player.setGravity(Gravity.BOTTOM);
-        player.setPadding(dp(10), dp(8), dp(10), dp(8));
-        player.setBackground(makeRoundedBackground(
-                TOP_COMPONENT_BACKGROUND_COLOR, dp(12)));
+        mediaCardView = player;
+        player.setGravity(Gravity.CENTER_VERTICAL);
+        player.setPadding(dp(9), dp(6), dp(9), dp(6));
+        player.setBackground(playerBackground(null));
         player.setContentDescription("音乐播放器");
         player.setOnClickListener(v -> callbacks.openComponentApp(getCurrentMediaPackageName()));
 
+        displayedArtwork = null;
+        playingIcon = false;
+        progressFraction = 0f;
         mediaArtworkView = new ImageView(activity);
         mediaArtworkView.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        mediaArtworkView.setBackground(makePanelBackground(0x4a6a966f, 0x24ffffff, dp(7)));
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-            mediaArtworkView.setClipToOutline(true);
-        }
-        mediaArtworkView.setImageResource(R.drawable.music_artwork_default);
-        LinearLayout.LayoutParams artworkLp = new LinearLayout.LayoutParams(dp(58), dp(58));
-        artworkLp.gravity = Gravity.BOTTOM;
+        mediaArtworkView.setBackgroundResource(R.drawable.media_art_background);
+        mediaArtworkView.setClipToOutline(true);
+        mediaArtworkView.setImageDrawable(placeholderArtwork());
+        LinearLayout.LayoutParams artworkLp = new LinearLayout.LayoutParams(dp(56), dp(56));
+        artworkLp.setMarginEnd(dp(10));
         player.addView(mediaArtworkView, artworkLp);
 
         LinearLayout info = new LinearLayout(activity);
         info.setOrientation(LinearLayout.VERTICAL);
-        info.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout.LayoutParams infoLp = new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.MATCH_PARENT, 1f);
-        infoLp.leftMargin = dp(11);
-        infoLp.rightMargin = dp(6);
-        player.addView(info, infoLp);
+        player.addView(info, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
 
-        LinearLayout textRow = new LinearLayout(activity);
-        textRow.setGravity(Gravity.CENTER_VERTICAL);
-        info.addView(textRow, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(18)));
-
-        mediaTitleView = new TextView(activity);
-        mediaTitleView.setText("未播放");
-        mediaTitleView.setSingleLine(true);
-        mediaTitleView.setEllipsize(TextUtils.TruncateAt.END);
-        mediaTitleView.setGravity(Gravity.CENTER_VERTICAL);
-        mediaTitleView.setTextColor(0xe6ffffff);
-        mediaTitleView.setTypeface(Typeface.DEFAULT_BOLD);
-        setDpTextSize(mediaTitleView, 13);
-        textRow.addView(mediaTitleView, new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.MATCH_PARENT, 1f));
-
-        mediaArtistView = new TextView(activity);
-        mediaArtistView.setText("Van Step");
-        mediaArtistView.setSingleLine(true);
-        mediaArtistView.setEllipsize(TextUtils.TruncateAt.END);
-        mediaArtistView.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
-        mediaArtistView.setTextColor(0x99ffffff);
-        setDpTextSize(mediaArtistView, 9);
-        textRow.addView(mediaArtistView, new LinearLayout.LayoutParams(dp(104),
-                ViewGroup.LayoutParams.MATCH_PARENT));
-
-        LinearLayout progressRow = new LinearLayout(activity);
-        progressRow.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout.LayoutParams progressRowLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(15));
-        progressRowLp.topMargin = dp(3);
-        info.addView(progressRow, progressRowLp);
-
-        mediaElapsedTimeView = createMediaProgressTimeView(Gravity.START);
-        progressRow.addView(mediaElapsedTimeView, new LinearLayout.LayoutParams(dp(34),
-                ViewGroup.LayoutParams.MATCH_PARENT));
-
-        FrameLayout progress = new FrameLayout(activity);
-        LinearLayout.LayoutParams progressLp = new LinearLayout.LayoutParams(0, dp(4), 1f);
-        progressLp.leftMargin = dp(2);
-        progressLp.rightMargin = dp(2);
-        progressRow.addView(progress, progressLp);
-
-        View progressTrack = new View(activity);
-        progressTrack.setBackground(makePanelBackground(0x33ffffff, 0x00ffffff, dp(2)));
-        progress.addView(progressTrack, matchFrame());
-
-        mediaProgressFill = new View(activity);
-        mediaProgressFill.setBackground(makePanelBackground(0xff2f80ff, 0x002f80ff, dp(2)));
-        progress.addView(mediaProgressFill, new FrameLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.MATCH_PARENT, Gravity.START));
-
-        mediaDurationView = createMediaProgressTimeView(Gravity.END);
-        progressRow.addView(mediaDurationView, new LinearLayout.LayoutParams(dp(34),
-                ViewGroup.LayoutParams.MATCH_PARENT));
-
-        LinearLayout controlsRow = new LinearLayout(activity);
-        controlsRow.setGravity(Gravity.BOTTOM);
-        controlsRow.setWeightSum(4f);
-        info.addView(controlsRow, new LinearLayout.LayoutParams(
+        LinearLayout metadata = new LinearLayout(activity);
+        metadata.setGravity(Gravity.CENTER_VERTICAL);
+        info.addView(metadata, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        LinearLayout titles = new LinearLayout(activity);
+        titles.setOrientation(LinearLayout.VERTICAL);
+        titles.setGravity(Gravity.CENTER_VERTICAL);
+        metadata.addView(titles, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
 
-        mediaFavoriteView = new ImageView(activity);
-        mediaFavoriteView.setImageResource(R.drawable.music_favorite_outline);
-        mediaFavoriteView.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        mediaFavoriteView.setPadding(dp(3), dp(3), dp(3), dp(3));
-        mediaFavoriteView.setContentDescription("收藏");
-        mediaFavoriteView.setOnClickListener(v -> dispatchMediaFavorite());
-        controlsRow.addView(mediaFavoriteView, createMusicControlLayoutParams());
-        addMusicControlSpacer(controlsRow);
+        mediaTitleView = playerText("未播放", 14, Color.WHITE);
+        mediaTitleView.setTypeface(Typeface.DEFAULT_BOLD);
+        titles.addView(mediaTitleView);
 
-        TextView previous = createMusicControl("◀", "上一曲");
-        previous.setOnClickListener(v -> dispatchMediaPrevious());
-        controlsRow.addView(previous, createMusicControlLayoutParams());
-        addMusicControlSpacer(controlsRow);
+        mediaArtistView = playerText("", 11, 0xc0ffffff);
+        mediaArtistView.setVisibility(View.GONE);
+        titles.addView(mediaArtistView);
 
-        mediaPlayPauseView = createMusicControl("▶", "播放/暂停");
-        mediaPlayPauseView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 18);
-        mediaPlayPauseView.setOnClickListener(v -> dispatchMediaPlayPause());
-        controlsRow.addView(mediaPlayPauseView, createMusicControlLayoutParams());
-        addMusicControlSpacer(controlsRow);
+        mediaSourceAppIconView = mediaControl(R.drawable.music_source_default,
+                "查看音频来源", v -> toggleMediaSourcePopup());
+        metadata.addView(mediaSourceAppIconView, controlSize(40));
 
-        TextView next = createMusicControl("▶", "下一曲");
-        next.setOnClickListener(v -> dispatchMediaNext());
-        controlsRow.addView(next, createMusicControlLayoutParams());
-        addMusicControlSpacer(controlsRow);
+        LinearLayout controls = new LinearLayout(activity);
+        controls.setGravity(Gravity.CENTER_VERTICAL);
+        info.addView(controls, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1.1f));
 
-        mediaSourceAppIconView = new ImageView(activity);
-        mediaSourceAppIconView.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        mediaSourceAppIconView.setPadding(0, dp(5), 0, 0);
-        mediaSourceAppIconView.setVisibility(View.INVISIBLE);
-        mediaSourceAppIconView.setOnClickListener(v -> toggleMediaSourcePopup());
-        controlsRow.addView(mediaSourceAppIconView, createMusicControlLayoutParams());
+        mediaFavoriteView = mediaControl(R.drawable.music_favorite_outline, "收藏", v -> dispatchMediaFavorite());
+        controls.addView(mediaFavoriteView, controlSize(34));
+        controls.addView(mediaControl(R.drawable.ic_media_prev, "上一曲", v -> dispatchMediaPrevious()),
+                controlSize(34));
+
+        mediaPlayPauseView = mediaControl(R.drawable.ic_media_play, "播放", v -> dispatchMediaPlayPause());
+        mediaPlayPauseView.setImageTintList(ColorStateList.valueOf(0xff102033));
+        mediaPlayPauseView.setBackground(new RippleDrawable(ColorStateList.valueOf(0x40102033),
+                makeRoundedBackground(0xffa9d2ff, dp(14)), null));
+        LinearLayout.LayoutParams playLp = controlSize(42);
+        playLp.setMarginStart(dp(2));
+        playLp.setMarginEnd(dp(2));
+        controls.addView(mediaPlayPauseView, playLp);
+
+        controls.addView(mediaControl(R.drawable.ic_media_next, "下一曲", v -> dispatchMediaNext()),
+                controlSize(34));
+
+        LinearLayout timeline = new LinearLayout(activity);
+        timeline.setOrientation(LinearLayout.VERTICAL);
+        timeline.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams timelineLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
+        timelineLp.setMarginStart(dp(10));
+        controls.addView(timeline, timelineLp);
+
+        FrameLayout track = new FrameLayout(activity);
+        track.setBackgroundResource(R.drawable.media_progress_track);
+        timeline.addView(track, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(4)));
+        mediaProgressFill = new View(activity);
+        mediaProgressFill.setBackground(makeRoundedBackground(0xffa9d2ff, dp(2)));
+        mediaProgressFill.setScaleX(0f);
+        track.addView(mediaProgressFill, matchFrame());
+        mediaProgressFill.addOnLayoutChangeListener((v, l, t, r, b, oldL, oldT, oldR, oldB) ->
+                v.setPivotX(v.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL ? r - l : 0f));
+
+        LinearLayout times = new LinearLayout(activity);
+        LinearLayout.LayoutParams timesLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(12));
+        timesLp.topMargin = dp(3);
+        timeline.addView(times, timesLp);
+        mediaElapsedTimeView = playerText("0:00", 9, 0xc0ffffff);
+        times.addView(mediaElapsedTimeView, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+        mediaDurationView = playerText("0:00", 9, 0xc0ffffff);
+        mediaDurationView.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        times.addView(mediaDurationView, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+
+        player.addOnLayoutChangeListener((v, l, t, r, b, oldL, oldT, oldR, oldB) -> {
+            if (mediaCardView != player) return;
+            int available = b - t - player.getPaddingTop() - player.getPaddingBottom();
+            if (available <= 0) return;
+            int artworkSize = Math.min(dp(56), available);
+            if (artworkLp.width != artworkSize) {
+                artworkLp.width = artworkSize;
+                artworkLp.height = artworkSize;
+                mediaArtworkView.setLayoutParams(artworkLp);
+            }
+            updateArtistVisibility();
+            times.setVisibility(r - l >= dp(300) && available >= dp(44) ? View.VISIBLE : View.GONE);
+        });
         updateMediaSourceAppIcon(getCurrentMediaPackageName());
         return player;
     }
 
-    private TextView createMediaProgressTimeView(int gravity) {
+    private TextView playerText(String text, int sizeSp, int color) {
         TextView view = new TextView(activity);
-        view.setText("0:00");
+        view.setText(text);
         view.setSingleLine(true);
-        view.setGravity(gravity | Gravity.CENTER_VERTICAL);
-        view.setTextColor(0xa6ffffff);
-        setDpTextSize(view, 8);
+        view.setEllipsize(TextUtils.TruncateAt.END);
+        view.setIncludeFontPadding(false);
+        view.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        view.setTextColor(color);
+        view.setTextSize(TypedValue.COMPLEX_UNIT_SP, sizeSp);
         return view;
     }
 
-    private LinearLayout.LayoutParams createMusicControlLayoutParams() {
-        return new LinearLayout.LayoutParams(dp(28), ViewGroup.LayoutParams.MATCH_PARENT);
+    private ImageView mediaControl(int icon, String description, View.OnClickListener action) {
+        ImageView view = new ImageView(activity);
+        view.setImageResource(icon);
+        view.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        view.setPadding(dp(8), dp(5), dp(8), dp(5));
+        view.setBackground(new RippleDrawable(ColorStateList.valueOf(0x30ffffff), null,
+                makeRoundedBackground(Color.WHITE, dp(12))));
+        view.setContentDescription(description);
+        view.setOnClickListener(action);
+        return view;
     }
 
-    private void addMusicControlSpacer(LinearLayout controlsRow) {
-        controlsRow.addView(new View(activity), new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+    private LinearLayout.LayoutParams controlSize(int width) {
+        return new LinearLayout.LayoutParams(dp(width), ViewGroup.LayoutParams.MATCH_PARENT);
     }
 
-    private TextView createMusicControl(String symbol, String description) {
-        TextView control = new TextView(activity);
-        control.setText(symbol);
-        control.setGravity(Gravity.CENTER);
-        control.setTextColor(0xe6ffffff);
-        control.setTypeface(Typeface.DEFAULT_BOLD);
-        control.setContentDescription(description);
-        setDpTextSize(control, 13);
-        return control;
+    private Drawable placeholderArtwork() {
+        return new InsetDrawable(activity.getDrawable(R.drawable.ic_media_note), dp(8));
+    }
+
+    private GradientDrawable playerBackground(Bitmap artwork) {
+        int shade = 0xff324c75;
+        if (artwork != null && !artwork.isRecycled() && artwork.getConfig() != Bitmap.Config.HARDWARE) {
+            int sample = artwork.getPixel(artwork.getWidth() / 2, artwork.getHeight() / 2);
+            if (Color.alpha(sample) >= 128) shade = sample;
+        }
+        GradientDrawable background = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                new int[]{ColorUtils.blendARGB(0xf0192536, shade, 0.30f), 0xf0101724});
+        background.setCornerRadius(dp(18));
+        background.setStroke(dp(1), 0x26ffffff);
+        return background;
+    }
+
+    private void updateArtistVisibility() {
+        boolean room = mediaCardView.getHeight() >= dp(58);
+        mediaArtistView.setVisibility(room && mediaArtistView.length() > 0 ? View.VISIBLE : View.GONE);
+    }
+
+    private void renderTrack(String title, String artist, Bitmap artwork, boolean playing) {
+        ImageView cover = mediaArtworkView;
+        TextView titleView = mediaTitleView;
+        boolean animate = mediaCardView.isShown() && ValueAnimator.areAnimatorsEnabled();
+        if (!TextUtils.equals(titleView.getText(), title)) {
+            titleView.animate().cancel();
+            titleView.setText(title);
+            titleView.setAlpha(1f);
+            titleView.setTranslationY(0f);
+            if (animate) {
+                titleView.setAlpha(0f);
+                titleView.setTranslationY(dp(3));
+                titleView.animate().alpha(1f).translationY(0f).setDuration(180).start();
+            }
+        }
+        setTextIfChanged(mediaArtistView, artist);
+        updateArtistVisibility();
+
+        if (displayedArtwork != artwork) {
+            displayedArtwork = artwork;
+            Drawable next = artwork == null ? placeholderArtwork() : new BitmapDrawable(activity.getResources(), artwork);
+            Drawable previous = cover.getDrawable();
+            if (previous instanceof TransitionDrawable transition) previous = transition.getDrawable(1);
+            if (animate && previous != null) {
+                TransitionDrawable change = new TransitionDrawable(new Drawable[]{previous, next});
+                change.setCrossFadeEnabled(true);
+                cover.setImageDrawable(change);
+                change.startTransition(220);
+            } else {
+                cover.setImageDrawable(next);
+            }
+            mediaCardView.setBackground(playerBackground(artwork));
+        }
+
+        if (playingIcon != playing) {
+            playingIcon = playing;
+            ImageView control = mediaPlayPauseView;
+            control.animate().cancel();
+            control.setImageResource(playing ? R.drawable.ic_media_pause : R.drawable.ic_media_play);
+            control.setContentDescription(playing ? "暂停" : "播放");
+            control.setScaleX(1f);
+            control.setScaleY(1f);
+            if (animate) {
+                control.setScaleX(0.88f);
+                control.setScaleY(0.88f);
+                control.animate().scaleX(1f).scaleY(1f).setDuration(160).start();
+            }
+        }
     }
 
     public void start() {
@@ -430,22 +494,12 @@ public final class MediaPlaybackPanel implements AutoCloseable {
                 notification == null ? "" : notification.subText,
                 activeMediaController.getPackageName());
 
-        mediaTitleView.setText(title);
-        mediaArtistView.setText(artist);
         Bitmap artwork = firstNonNullBitmap(
                 getMetadataBitmap(metadata, MediaMetadata.METADATA_KEY_ART),
                 getMetadataBitmap(metadata, MediaMetadata.METADATA_KEY_ALBUM_ART),
                 getMetadataBitmap(metadata, MediaMetadata.METADATA_KEY_DISPLAY_ICON),
                 notification == null ? null : notification.artwork);
-        if (artwork != null) {
-            mediaArtworkView.setImageBitmap(artwork);
-        } else {
-            mediaArtworkView.setImageResource(R.drawable.music_artwork_default);
-        }
-
-        mediaPlayPauseView.setText(isControllerPlaying(activeMediaController) ? "Ⅱ" : "▶");
-        mediaPlayPauseView.setContentDescription(
-                isControllerPlaying(activeMediaController) ? "暂停" : "播放");
+        renderTrack(title, artist, artwork, isControllerPlaying(activeMediaController));
         updateMediaSourceAppIcon(activeMediaController.getPackageName());
         updateMediaFavoriteControl(activeMediaController);
         updateProgress();
@@ -454,20 +508,12 @@ public final class MediaPlaybackPanel implements AutoCloseable {
 
     private void updateMediaUiFromNotification(
             MediaNotificationListenerService.MediaNotificationSnapshot notification) {
-        mediaTitleView.setText(firstNonEmpty(notification.title,
-                getAppLabel(notification.packageName)));
-        mediaArtistView.setText(firstNonEmpty(notification.text,
-                notification.subText, notification.packageName));
-        if (notification.artwork != null) {
-            mediaArtworkView.setImageBitmap(notification.artwork);
-        } else {
-            mediaArtworkView.setImageResource(R.drawable.music_artwork_default);
-        }
-        mediaPlayPauseView.setText(notification.likelyPlaying ? "Ⅱ" : "▶");
-        mediaPlayPauseView.setContentDescription(notification.likelyPlaying ? "暂停" : "播放");
+        renderTrack(firstNonEmpty(notification.title, getAppLabel(notification.packageName)),
+                firstNonEmpty(notification.text, notification.subText, notification.packageName),
+                notification.artwork, notification.likelyPlaying);
         updateMediaSourceAppIcon(notification.packageName);
         updateMediaFavoriteControl(null);
-        setMediaProgressFillWidth(0);
+        setMediaProgress(0f);
         setMediaProgressTimes(0L, 0L);
     }
 
@@ -475,13 +521,10 @@ public final class MediaPlaybackPanel implements AutoCloseable {
         if (mediaTitleView == null) {
             return;
         }
-        mediaTitleView.setText(text);
-        mediaArtistView.setText("Van Step");
-        mediaArtworkView.setImageResource(R.drawable.music_artwork_default);
-        mediaPlayPauseView.setText("▶");
+        renderTrack(text, "", null, false);
         updateMediaSourceAppIcon(null);
         updateMediaFavoriteControl(null);
-        setMediaProgressFillWidth(0);
+        setMediaProgress(0f);
         setMediaProgressTimes(0L, 0L);
     }
 
@@ -575,8 +618,17 @@ public final class MediaPlaybackPanel implements AutoCloseable {
         mediaSourcePopup.setOutsideTouchable(true);
         mediaSourcePopup.setElevation(dp(8));
         mediaSourcePopup.setOnDismissListener(() -> mediaSourcePopup = null);
-        mediaSourcePopup.showAsDropDown(
-                mediaSourceAppIconView, 0, dp(10), Gravity.END);
+        View anchor = mediaSourceAppIconView;
+        Rect anchorBounds = new Rect();
+        int xOffset = 0;
+        int yOffset = dp(10);
+        if (anchor.getGlobalVisibleRect(anchorBounds)) {
+            yOffset += anchorBounds.height() - anchor.getHeight();
+            if (anchor.getLayoutDirection() == View.LAYOUT_DIRECTION_LTR) {
+                xOffset = anchorBounds.width() - anchor.getWidth();
+            }
+        }
+        mediaSourcePopup.showAsDropDown(anchor, xOffset, yOffset, Gravity.END);
     }
 
     private int calculateMediaSourcePopupWidth(List<String> sourcePackages) {
@@ -683,16 +735,9 @@ public final class MediaPlaybackPanel implements AutoCloseable {
         if (duration > 0) {
             position = Math.min(position, duration);
             setMediaProgressTimes(position, duration);
-            ViewParent parent = mediaProgressFill.getParent();
-            if (!(parent instanceof View) || ((View) parent).getWidth() <= 0) {
-                mediaProgressFill.post(this::updateProgress);
-                return;
-            }
-            int parentWidth = ((View) parent).getWidth();
-            int fillWidth = Math.round(parentWidth * (position / (float) duration));
-            setMediaProgressFillWidth(fillWidth);
+            setMediaProgress(position / (float) duration);
         } else {
-            setMediaProgressFillWidth(0);
+            setMediaProgress(0f);
             setMediaProgressTimes(position, 0L);
         }
     }
@@ -723,14 +768,17 @@ public final class MediaPlaybackPanel implements AutoCloseable {
         return String.format(Locale.US, "%d:%02d", minutes, seconds);
     }
 
-    private void setMediaProgressFillWidth(int width) {
-        ViewGroup.LayoutParams lp = mediaProgressFill.getLayoutParams();
-        int targetWidth = Math.max(0, width);
-        if (lp.width == targetWidth) {
-            return;
+    private void setMediaProgress(float fraction) {
+        if (fraction == progressFraction) return;
+        progressFraction = fraction;
+        View fill = mediaProgressFill;
+        fill.animate().cancel();
+        if (fraction > 0f && Math.abs(fraction - fill.getScaleX()) < 0.2f
+                && fill.isShown() && ValueAnimator.areAnimatorsEnabled()) {
+            fill.animate().scaleX(fraction).setDuration(240).start();
+        } else {
+            fill.setScaleX(fraction);
         }
-        lp.width = targetWidth;
-        mediaProgressFill.setLayoutParams(lp);
     }
 
     private void updateMediaFavoriteControl(MediaController controller) {

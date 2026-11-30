@@ -37,9 +37,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.CheckCircleOutline
-import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -57,9 +54,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -68,15 +67,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.createBitmap
 import androidx.core.view.WindowCompat
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.LifecycleOwner
 import androidx.navigation3.runtime.NavKey
 import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.runtime.rememberDecoratedNavEntries
 import androidx.navigation3.ui.NavDisplay
+import com.hyper.onestep.R
 import top.yukonga.miuix.kmp.basic.BasicComponent
-import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.CardDefaults
 import top.yukonga.miuix.kmp.basic.Checkbox
@@ -93,7 +89,6 @@ import top.yukonga.miuix.kmp.basic.SearchBar
 import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Switch
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TopAppBar
 import top.yukonga.miuix.kmp.basic.TopAppBarState
 import top.yukonga.miuix.kmp.basic.rememberTopAppBarState
@@ -105,7 +100,6 @@ import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.preference.OverlayDropdownPreference
 import top.yukonga.miuix.kmp.preference.SliderPreference
 import top.yukonga.miuix.kmp.preference.SwitchPreference
-import top.yukonga.miuix.kmp.overlay.OverlayDialog
 import top.yukonga.miuix.kmp.squircle.squircleBackground
 import top.yukonga.miuix.kmp.theme.ColorSchemeMode
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -119,7 +113,6 @@ import java.util.LinkedHashSet
 import java.util.Locale
 import kotlin.math.roundToInt
 
-private const val ORDER_LIST_INDEX_OFFSET = 1
 private const val PORTAL_ACTIVATION_CHECK_ATTEMPTS = 45
 private const val PORTAL_ACTIVATION_CHECK_INTERVAL_MS = 100L
 
@@ -237,7 +230,6 @@ private fun MainPage(
     onOpenAbout: () -> Unit,
     persist: (DragShareSettings) -> Unit,
 ) {
-    var showAccessibilityDialog by remember { mutableStateOf(false) }
     val coroutineScope = rememberCoroutineScope()
     val exportLogLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("text/plain"),
@@ -327,131 +319,73 @@ private fun MainPage(
                 .nestedScroll(scrollBehavior.nestedScrollConnection),
             contentPadding = paddingValues,
         ) {
-            item(key = "activation-status") {
-                ActivationStatusCard(
-                    context = context,
-                    dark = settings.colorMode == DragShareSettings.COLOR_DARK,
-                    contentCaptureMode = settings.contentCaptureMode,
-                    onOpenAccessibilitySettings = if (settings.isAccessibilityCaptureMode) {
-                        { openAccessibilitySettings(context) }
-                    } else {
-                        null
-                    },
-                )
-            }
             item(key = "content-title") {
                 SmallTitle(text = "分享内容")
             }
             item(key = "content-preferences") {
                 Card(modifier = Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp)) {
-                    OverlayDropdownPreference(
-                        title = "内容获取方式",
-                        summary = if (settings.isPortalCaptureMode) {
-                            "由传送门识别长按内容"
-                        } else {
-                            "由无障碍读取文字并截取图片区域"
-                        },
-                        items = listOf("传送门", "无障碍"),
-                        selectedIndex = settings.contentCaptureMode.coerceIn(0, 1),
-                        onSelectedIndexChange = { selected ->
-                            val mode = if (selected == DragShareSettings.CONTENT_CAPTURE_ACCESSIBILITY) {
-                                DragShareSettings.CONTENT_CAPTURE_ACCESSIBILITY
-                            } else {
-                                DragShareSettings.CONTENT_CAPTURE_PORTAL
-                            }
-                            persist(copySettings(settings, contentCaptureMode = mode))
-                            if (mode == DragShareSettings.CONTENT_CAPTURE_ACCESSIBILITY
-                                && !AccessibilityRuntimeStatus.isServiceEnabled(context)
-                            ) {
-                                showAccessibilityDialog = true
-                            }
-                        },
-                    )
                     ArrowPreference(
                         title = "应用黑名单",
-                        summary = if (settings.isPortalCaptureMode) {
-                            "使用传送门的系统黑名单设置"
-                        } else {
-                            "无障碍识别时跳过指定应用"
-                        },
-                        onClick = {
-                            if (settings.isPortalCaptureMode) {
-                                coroutineScope.launch {
-                                    val started = withContext(Dispatchers.IO) {
-                                        ModuleActivation.openPortalBlacklistSettings()
-                                    }
-                                    if (!started) {
-                                        Toast.makeText(
-                                            context,
-                                            "无法打开传送门应用黑名单",
-                                            Toast.LENGTH_SHORT,
-                                        ).show()
-                                    }
-                                }
-                            } else {
-                                onOpenBlacklist()
-                            }
+                        summary = "跳过指定应用",
+                        onClick = onOpenBlacklist,
+                    )
+                    SwitchPreference(
+                        title = "横屏启用识别",
+                        summary = "横屏时也识别长按的文字和图片",
+                        checked = settings.accessibilityLandscapeRecognitionEnabled,
+                        onCheckedChange = { checked ->
+                            persist(
+                                copySettings(
+                                    settings,
+                                    accessibilityLandscapeRecognitionEnabled = checked,
+                                ),
+                            )
                         },
                     )
-                    if (settings.isAccessibilityCaptureMode) {
-                        SwitchPreference(
-                            title = "横屏启用识别",
-                            summary = "横屏时也允许无障碍读取长按内容",
-                            checked = settings.accessibilityLandscapeRecognitionEnabled,
-                            onCheckedChange = { checked ->
-                                persist(
-                                    copySettings(
-                                        settings,
-                                        accessibilityLandscapeRecognitionEnabled = checked,
-                                    ),
-                                )
-                            },
-                        )
-                        SliderPreference(
-                            title = "长按时间",
-                            summary = "按住超过设定时间后开始识别",
-                            value = accessibilityLongPressTimeout,
-                            valueText = "${accessibilityLongPressTimeout.roundToInt()} ms",
-                            valueRange = DragShareSettings.MIN_ACCESSIBILITY_LONG_PRESS_TIMEOUT_MILLIS.toFloat()
-                                ..DragShareSettings.MAX_ACCESSIBILITY_LONG_PRESS_TIMEOUT_MILLIS.toFloat(),
-                            steps = 18,
-                            showKeyPoints = true,
-                            keyPoints = listOf(250f, 400f, 500f, 600f, 800f, 1000f, 1200f),
-                            onValueChange = { accessibilityLongPressTimeout = it },
-                            onValueChangeFinished = {
-                                persist(
-                                    copySettings(
-                                        settings,
-                                        accessibilityLongPressTimeoutMillis =
-                                            accessibilityLongPressTimeout.roundToInt(),
-                                    ),
-                                )
-                            },
-                        )
-                        SliderPreference(
-                            title = "识别灵敏度",
-                            summary = "提高后允许长按期间有更大的手指位移",
-                            value = accessibilitySensitivity,
-                            valueText = "${accessibilitySensitivity.roundToInt()}%",
-                            valueRange = DragShareSettings
-                                .MIN_ACCESSIBILITY_RECOGNITION_SENSITIVITY_PERCENT.toFloat()
-                                ..DragShareSettings
-                                    .MAX_ACCESSIBILITY_RECOGNITION_SENSITIVITY_PERCENT.toFloat(),
-                            steps = 5,
-                            showKeyPoints = true,
-                            keyPoints = listOf(50f, 75f, 100f, 125f, 150f, 175f, 200f),
-                            onValueChange = { accessibilitySensitivity = it },
-                            onValueChangeFinished = {
-                                persist(
-                                    copySettings(
-                                        settings,
-                                        accessibilityRecognitionSensitivityPercent =
-                                            accessibilitySensitivity.roundToInt(),
-                                    ),
-                                )
-                            },
-                        )
-                    }
+                    SliderPreference(
+                        title = "长按时间",
+                        summary = "按住超过设定时间后开始识别",
+                        value = accessibilityLongPressTimeout,
+                        valueText = "${accessibilityLongPressTimeout.roundToInt()} ms",
+                        valueRange = DragShareSettings.MIN_ACCESSIBILITY_LONG_PRESS_TIMEOUT_MILLIS.toFloat()
+                            ..DragShareSettings.MAX_ACCESSIBILITY_LONG_PRESS_TIMEOUT_MILLIS.toFloat(),
+                        steps = 18,
+                        showKeyPoints = true,
+                        keyPoints = listOf(250f, 400f, 500f, 600f, 800f, 1000f, 1200f),
+                        onValueChange = { accessibilityLongPressTimeout = it },
+                        onValueChangeFinished = {
+                            persist(
+                                copySettings(
+                                    settings,
+                                    accessibilityLongPressTimeoutMillis =
+                                        accessibilityLongPressTimeout.roundToInt(),
+                                ),
+                            )
+                        },
+                    )
+                    SliderPreference(
+                        title = "识别灵敏度",
+                        summary = "提高后允许长按期间有更大的手指位移",
+                        value = accessibilitySensitivity,
+                        valueText = "${accessibilitySensitivity.roundToInt()}%",
+                        valueRange = DragShareSettings
+                            .MIN_ACCESSIBILITY_RECOGNITION_SENSITIVITY_PERCENT.toFloat()
+                            ..DragShareSettings
+                                .MAX_ACCESSIBILITY_RECOGNITION_SENSITIVITY_PERCENT.toFloat(),
+                        steps = 5,
+                        showKeyPoints = true,
+                        keyPoints = listOf(50f, 75f, 100f, 125f, 150f, 175f, 200f),
+                        onValueChange = { accessibilitySensitivity = it },
+                        onValueChangeFinished = {
+                            persist(
+                                copySettings(
+                                    settings,
+                                    accessibilityRecognitionSensitivityPercent =
+                                        accessibilitySensitivity.roundToInt(),
+                                ),
+                            )
+                        },
+                    )
                     SwitchPreference(
                         title = "启用文字分享",
                         summary = "长按文字时显示分享菜单",
@@ -696,8 +630,16 @@ private fun MainPage(
             item(key = "touch-preferences") {
                 Card(modifier = Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp)) {
                     SwitchPreference(
+                        title = "拖拽常驻",
+                        summary = "开启后，退出 VanStep 仍可长按提取文字和图片",
+                        checked = settings.residentEnabled,
+                        onCheckedChange = { checked ->
+                            persist(copySettings(settings, residentEnabled = checked))
+                        },
+                    )
+                    SwitchPreference(
                         title = "阻止背景滑动",
-                        summary = "HyperDragShare 开始后尝试取消原页面触摸",
+                        summary = "关闭后，第一指拖动内容，第二指可以滚动原页面",
                         checked = settings.blockBackgroundScroll,
                         onCheckedChange = { checked ->
                             persist(copySettings(settings, blockBackgroundScroll = checked))
@@ -854,233 +796,10 @@ private fun MainPage(
 
             item(key = "footer") {
                 Text(
-                    text = "作用域：传送门 · 版本 ${com.hyper.onestep.BuildConfig.VERSION_NAME}",
+                    text = "系统内容提取 · 版本 ${com.hyper.onestep.BuildConfig.VERSION_NAME}",
                     modifier = Modifier.padding(horizontal = 28.dp, vertical = 20.dp),
                     color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                     fontSize = 13.sp,
-                )
-            }
-        }
-        OverlayDialog(
-            show = showAccessibilityDialog,
-            title = "开启无障碍服务",
-            summary = "无障碍内容获取需要开启“HyperDragShare”服务。",
-            onDismissRequest = { showAccessibilityDialog = false },
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                TextButton(
-                    text = "暂不",
-                    onClick = { showAccessibilityDialog = false },
-                    modifier = Modifier.weight(1f),
-                )
-                TextButton(
-                    text = "打开设置",
-                    onClick = {
-                        showAccessibilityDialog = false
-                        openAccessibilitySettings(context)
-                    },
-                    modifier = Modifier.weight(1f),
-                    colors = ButtonDefaults.textButtonColorsPrimary(),
-                )
-            }
-        }
-    }
-}
-
-private enum class ActivationUiState {
-    Checking,
-    NoRoot,
-    NotInjected,
-    PortalRootUnavailable,
-    AccessibilityDisabled,
-    AccessibilityConnecting,
-    Active,
-}
-
-private fun openAccessibilitySettings(context: Context) {
-    context.startActivity(
-        Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-    )
-}
-
-@Composable
-private fun ActivationStatusCard(
-    context: Context,
-    dark: Boolean,
-    contentCaptureMode: Int,
-    onOpenAccessibilitySettings: (() -> Unit)?,
-) {
-    var refreshGeneration by remember { mutableIntStateOf(0) }
-    var state by remember { mutableStateOf(ActivationUiState.Checking) }
-    val lifecycleOwner = LocalView.current.context as? LifecycleOwner
-
-    DisposableEffect(lifecycleOwner) {
-        if (lifecycleOwner == null) {
-            onDispose { }
-        } else {
-            val observer = LifecycleEventObserver { _, event ->
-                if (event == Lifecycle.Event.ON_RESUME) {
-                    refreshGeneration++
-                }
-            }
-            lifecycleOwner.lifecycle.addObserver(observer)
-            onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-        }
-    }
-
-    LaunchedEffect(refreshGeneration, contentCaptureMode) {
-        state = ActivationUiState.Checking
-        val rootAvailable = withContext(Dispatchers.IO) {
-            ModuleActivation.hasRootAccess()
-        }
-        if (!rootAvailable) {
-            state = ActivationUiState.NoRoot
-            return@LaunchedEffect
-        }
-        if (contentCaptureMode == DragShareSettings.CONTENT_CAPTURE_ACCESSIBILITY) {
-            state = when {
-                !AccessibilityRuntimeStatus.isServiceEnabled(context) -> {
-                    ActivationUiState.AccessibilityDisabled
-                }
-                !AccessibilityRuntimeStatus.isConnected()
-                        || !AccessibilityRuntimeStatus.isRootInputReady() -> {
-                    ActivationUiState.AccessibilityConnecting
-                }
-                else -> ActivationUiState.Active
-            }
-            return@LaunchedEffect
-        }
-        var injected = ModuleActivation.isCurrentBuildInjected(context)
-        var portalRootGranted = ModuleActivation.isCurrentBuildPortalRootGranted(context)
-        if (!injected || !portalRootGranted) {
-            withContext(Dispatchers.IO) {
-                ModuleActivation.requestPortalInjectionHandshake()
-            }
-            repeat(PORTAL_ACTIVATION_CHECK_ATTEMPTS) {
-                injected = ModuleActivation.isCurrentBuildInjected(context)
-                portalRootGranted = ModuleActivation.isCurrentBuildPortalRootGranted(context)
-                if (injected && portalRootGranted) {
-                    state = ActivationUiState.Active
-                    return@LaunchedEffect
-                }
-                delay(PORTAL_ACTIVATION_CHECK_INTERVAL_MS)
-            }
-        }
-        state = when {
-            !injected -> ActivationUiState.NotInjected
-            !portalRootGranted -> ActivationUiState.PortalRootUnavailable
-            else -> ActivationUiState.Active
-        }
-    }
-
-    val active = state == ActivationUiState.Active
-    val containerColor = when {
-        active && dark -> Color(0xFF1A3825)
-        active -> Color(0xFFDFFAE4)
-        state == ActivationUiState.Checking -> MiuixTheme.colorScheme.surfaceContainer
-        dark -> Color(0xFF381A1A)
-        else -> Color(0xFFFAEEEE)
-    }
-    val title = when (state) {
-        ActivationUiState.Checking -> "正在检测"
-        ActivationUiState.NoRoot -> "未获取 Root 权限"
-        ActivationUiState.NotInjected -> "未注入到传送门"
-        ActivationUiState.PortalRootUnavailable -> "传送门未获取 Root 权限"
-        ActivationUiState.AccessibilityDisabled -> "无障碍服务未启用"
-        ActivationUiState.AccessibilityConnecting -> "无障碍服务正在连接"
-        ActivationUiState.Active -> "已激活"
-    }
-    val summary = when (state) {
-        ActivationUiState.Checking -> "正在检查运行环境"
-        ActivationUiState.NoRoot -> "Root 输入通道当前不可用"
-        ActivationUiState.NotInjected -> "当前版本尚未在传送门进程中加载\n如果传送门未启动，该提示为正常现象"
-        ActivationUiState.PortalRootUnavailable -> "传送门进程未通过 Root 权限检测\n如果传送门未启动，该提示为正常现象"
-        ActivationUiState.AccessibilityDisabled -> "请在系统设置中手动开启“HyperDragShare”服务"
-        ActivationUiState.AccessibilityConnecting -> "正在等待无障碍服务和 Root 输入就绪"
-        ActivationUiState.Active -> if (contentCaptureMode == DragShareSettings.CONTENT_CAPTURE_ACCESSIBILITY) {
-            "无障碍服务与 Root 输入均已就绪"
-        } else {
-            "传送门 4.2.1 已加载当前模块"
-        }
-    }
-    val activationMethod = when (state) {
-        ActivationUiState.Checking -> "正在检测"
-        ActivationUiState.NoRoot -> "ROOT"
-        ActivationUiState.NotInjected -> "LSPosed"
-        ActivationUiState.PortalRootUnavailable -> "传送门 ROOT"
-        ActivationUiState.AccessibilityDisabled -> "无障碍"
-        ActivationUiState.AccessibilityConnecting -> "ROOT · 无障碍"
-        ActivationUiState.Active -> if (contentCaptureMode == DragShareSettings.CONTENT_CAPTURE_ACCESSIBILITY) {
-            "ROOT · 无障碍"
-        } else {
-            "ROOT · LSPosed"
-        }
-    }
-    val textContentColor = MiuixTheme.colorScheme.onSurface
-    val descTextColor = textContentColor.copy(alpha = 0.8f)
-
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 12.dp),
-        colors = CardDefaults.defaultColors(color = containerColor),
-        onClick = onOpenAccessibilitySettings,
-    ) {
-        Box(modifier = Modifier.fillMaxWidth()) {
-            Box(
-                modifier = Modifier
-                    .matchParentSize()
-                    .offset(x = 50.dp, y = 38.dp),
-                contentAlignment = Alignment.BottomEnd,
-            ) {
-                Icon(
-                    imageVector = if (active) {
-                        Icons.Rounded.CheckCircleOutline
-                    } else {
-                        Icons.Rounded.ErrorOutline
-                    },
-                    contentDescription = null,
-                    modifier = Modifier.size(170.dp),
-                    tint = when (state) {
-                        ActivationUiState.Active -> Color(0xFF36D167)
-                        ActivationUiState.Checking -> {
-                            MiuixTheme.colorScheme.onSurfaceVariantActions.copy(alpha = 0.35f)
-                        }
-                        else -> Color(0xFFD13636)
-                    },
-                )
-            }
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(16.dp),
-            ) {
-                Text(
-                    modifier = Modifier.fillMaxWidth(),
-                    text = title,
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = textContentColor,
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    modifier = Modifier.fillMaxWidth(),
-                    text = summary,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = descTextColor,
-                )
-                Spacer(modifier = Modifier.height(36.dp))
-                Text(
-                    modifier = Modifier.fillMaxWidth(),
-                    text = activationMethod,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = descTextColor,
                 )
             }
         }
@@ -1594,12 +1313,13 @@ private fun OrderPage(
     val currentPersist = rememberUpdatedState(persist)
     val dragDropState = rememberDragDropState(
         lazyListState = listState,
-        onMove = { fromIndex, toIndex ->
-            val from = fromIndex - ORDER_LIST_INDEX_OFFSET
-            val to = (toIndex - ORDER_LIST_INDEX_OFFSET).coerceAtLeast(0)
-            if (from in items.indices && to in items.indices && from != to) {
-                items.add(to, items.removeAt(from))
-            }
+        canDrag = { key -> items.any { (it.key() ?: it.hashCode().toString()) == key } },
+        onMove = move@{ fromKey, toKey ->
+            val from = items.indexOfFirst { (it.key() ?: it.hashCode().toString()) == fromKey }
+            val to = items.indexOfFirst { (it.key() ?: it.hashCode().toString()) == toKey }
+            if (from < 0 || to < 0 || from == to) return@move false
+            items.add(to, items.removeAt(from))
+            true
         },
         onDragFinished = {
             currentPersist.value(
@@ -1663,10 +1383,10 @@ private fun OrderPage(
                     itemsIndexed(
                         items = items,
                         key = { _, target -> target.key() ?: target.hashCode().toString() },
-                    ) { index, target ->
+                    ) { _, target ->
                         DraggableItem(
                             dragDropState = dragDropState,
-                            index = index + ORDER_LIST_INDEX_OFFSET,
+                            itemKey = target.key() ?: target.hashCode().toString(),
                         ) { isDragging ->
                             Card(
                                 modifier = Modifier
@@ -1969,6 +1689,7 @@ private fun copySettings(
     logLevel: Int = current.logLevel,
     logDestination: Int = current.logDestination,
     masterEnabled: Boolean = current.masterEnabled,
+    residentEnabled: Boolean = current.residentEnabled,
 ): DragShareSettings = DragShareSettings(
     colorMode,
     uiStyle,
@@ -1996,6 +1717,7 @@ private fun copySettings(
     logLevel,
     logDestination,
     masterEnabled,
+    residentEnabled,
 )
 
 @Suppress("DEPRECATION")

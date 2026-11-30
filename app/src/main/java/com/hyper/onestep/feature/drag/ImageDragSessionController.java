@@ -44,6 +44,8 @@ public final class ImageDragSessionController {
 
         void showShareTargets(String mimeType);
 
+        int shareControlsBottomOnScreen();
+
         int findShareTarget(float rawX, float rawY);
 
         void setHoveredShareTarget(int targetIndex);
@@ -116,8 +118,8 @@ public final class ImageDragSessionController {
         }
         callbacks.showShareTargets(mimeType);
         callbacks.cancelInjectedSourceTouch(sourceSlot);
-        updatePosition(rawX, rawY);
         updateHover(rawX, rawY);
+        updatePosition(rawX, rawY);
         Log.i(TAG, "Top preview surface attached inside OneStep display 0 root");
         return true;
     }
@@ -200,12 +202,12 @@ public final class ImageDragSessionController {
         }
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_MOVE:
-                updatePosition(event.getRawX(), event.getRawY());
                 updateHover(event.getRawX(), event.getRawY());
+                updatePosition(event.getRawX(), event.getRawY());
                 return true;
             case MotionEvent.ACTION_UP:
-                updatePosition(event.getRawX(), event.getRawY());
                 updateHover(event.getRawX(), event.getRawY());
+                updatePosition(event.getRawX(), event.getRawY());
                 requestDrop();
                 return true;
             case MotionEvent.ACTION_CANCEL:
@@ -260,8 +262,13 @@ public final class ImageDragSessionController {
         float localY = rawY - anchorLocation[1];
         float maxLeft = Math.max(0f, container.getWidth() - width);
         float maxTop = Math.max(0f, container.getHeight() - height);
+        int shareBottom = callbacks.shareControlsBottomOnScreen();
+        float minTop = shareBottom <= 0 ? 0f
+                : Math.max(0f, shareBottom - anchorLocation[1] + callbacks.dp(8));
+        preview.setVisibility(minTop <= maxTop ? View.VISIBLE : View.INVISIBLE);
+        if (minTop > maxTop) return;
         float left = Math.max(0f, Math.min(localX - width * 0.5f, maxLeft));
-        float top = Math.max(0f, Math.min(
+        float top = Math.max(minTop, Math.min(
                 localY - height - callbacks.dp(TOUCH_POINT_OFFSET_DP), maxTop));
         preview.setX(left);
         preview.setY(top);

@@ -37,6 +37,9 @@ final class ShareTargetRepository {
         Set<String> seen = new HashSet<>();
 
         for (ResolveInfo info : resolveInfos) {
+            if (Thread.currentThread().isInterrupted()) {
+                break;
+            }
             ActivityInfo activity = info.activityInfo;
             if (activity == null || !activity.exported) {
                 continue;

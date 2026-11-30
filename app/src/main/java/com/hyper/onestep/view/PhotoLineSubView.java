@@ -1,11 +1,13 @@
 package com.hyper.onestep.view;
 import android.content.Context;
+import android.content.ContextWrapper;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.drawable.Animatable;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
+import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.AttributeSet;
@@ -16,6 +18,7 @@ import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.RelativeLayout;
 import android.widget.TextView;
+import com.hyper.onestep.MainActivity;
 import com.hyper.onestep.R;
 import com.hyper.onestep.util.ImageInfo;
 import com.hyper.onestep.util.ImageLoader;
@@ -109,14 +112,18 @@ public class PhotoLineSubView extends FrameLayout {
         photoImageView.setOnLongClickListener(new View.OnLongClickListener() {
             @Override
             public boolean onLongClick(View v) {
-                android.net.Uri contentUri = imageInfo.getContentUri(mContext);
-                if (contentUri != null) {
-                    DragHelper.dragImage(v, mContext, contentUri, imageInfo.mimeType);
-                } else {
-                    DragHelper.dragImage(v, mContext,
-                            new File(imageInfo.filePath), imageInfo.mimeType);
+                Uri contentUri = imageInfo.getContentUri(mContext);
+                if (contentUri == null && imageInfo.filePath != null) {
+                    contentUri = DragHelper.resolveContentUri(mContext, new File(imageInfo.filePath));
                 }
-                return true;
+                if (contentUri == null) return false;
+                Context context = mContext;
+                while (context instanceof ContextWrapper wrapper && !(context instanceof MainActivity)) {
+                    context = wrapper.getBaseContext();
+                }
+                return (context instanceof MainActivity activity
+                        && activity.beginRecentMediaDrag(v, contentUri, imageInfo.mimeType))
+                        || DragHelper.dragImage(v, mContext, contentUri, imageInfo.mimeType);
             }
         });
         if(mCallBack != null) {

@@ -5,7 +5,7 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.view.MotionEvent;
 
-final class LongPressGestureDetector {
+public final class LongPressGestureDetector {
     enum State {
         IDLE,
         PENDING_LONG_PRESS,
@@ -14,7 +14,7 @@ final class LongPressGestureDetector {
         IGNORED_UNTIL_UP
     }
 
-    interface Callback {
+    public interface Callback {
         boolean isLongPressAllowed();
 
         long longPressTimeoutMillis(float downX, float downY);
@@ -53,7 +53,7 @@ final class LongPressGestureDetector {
     private float latestY;
     private float effectiveSlop;
 
-    LongPressGestureDetector(
+    public LongPressGestureDetector(
             long timeoutMillis,
             float touchSlop,
             Callback callback) {
@@ -80,7 +80,7 @@ final class LongPressGestureDetector {
                 : scheduler;
     }
 
-    synchronized void onPointerEvent(int action, float x, float y, long eventTime) {
+    public synchronized void onPointerEvent(int action, float x, float y, long eventTime) {
         if (!Float.isFinite(x) || !Float.isFinite(y)) {
             return;
         }
@@ -143,7 +143,7 @@ final class LongPressGestureDetector {
         }
     }
 
-    synchronized boolean beginDragging(long completedGestureId) {
+    public synchronized boolean beginDragging(long completedGestureId) {
         if (state != State.CAPTURING_CONTENT || completedGestureId != gestureId) {
             return false;
         }
@@ -151,13 +151,13 @@ final class LongPressGestureDetector {
         return true;
     }
 
-    synchronized void captureFailed(long completedGestureId) {
+    public synchronized void captureFailed(long completedGestureId) {
         if (state == State.CAPTURING_CONTENT && completedGestureId == gestureId) {
             state = State.IGNORED_UNTIL_UP;
         }
     }
 
-    synchronized void cancel() {
+    public synchronized void cancel() {
         if (state != State.IDLE) {
             notifyCancelledLocked();
         }
@@ -169,19 +169,15 @@ final class LongPressGestureDetector {
         return state;
     }
 
-    synchronized long currentGestureId() {
-        return gestureId;
-    }
-
-    synchronized boolean isCapturing(long expectedGestureId) {
+    public synchronized boolean isCapturing(long expectedGestureId) {
         return state == State.CAPTURING_CONTENT && gestureId == expectedGestureId;
     }
 
-    synchronized float latestX() {
+    public synchronized float latestX() {
         return latestX;
     }
 
-    synchronized float latestY() {
+    public synchronized float latestY() {
         return latestY;
     }
 

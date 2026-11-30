@@ -23,6 +23,7 @@ import java.io.InputStream;
 import java.util.UUID;
 
 public final class ShareImageProvider extends ContentProvider {
+    static final String TAPLUS_PACKAGE = "com.miui.contentextension";
     private static final String TAG = "DragShareProvider";
     private static final String MIME_PNG = "image/png";
     private static final String MIME_JPEG = "image/jpeg";
@@ -115,7 +116,7 @@ public final class ShareImageProvider extends ContentProvider {
 
         Uri uri = uriForToken(token, suffix);
         grantReadAccessAsOwner(
-                MainHook.TAPLUS_PACKAGE,
+                TAPLUS_PACKAGE,
                 uri);
         DragShareLog.i(TAG, "staged format=" + (png ? "png" : "jpeg")
                 + " bytes=" + written);
@@ -290,7 +291,7 @@ public final class ShareImageProvider extends ContentProvider {
         String[] packages = packageManager.getPackagesForUid(callingUid);
         if (packages != null) {
             for (String packageName : packages) {
-                if (MainHook.TAPLUS_PACKAGE.equals(packageName)) {
+                if (TAPLUS_PACKAGE.equals(packageName)) {
                     return;
                 }
             }

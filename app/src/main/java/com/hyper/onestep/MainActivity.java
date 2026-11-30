@@ -31,6 +31,7 @@ import android.content.res.Resources;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
+import android.graphics.Point;
 import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
@@ -55,6 +56,7 @@ import android.util.Log;
 import android.util.TypedValue;
 import android.view.Display;
 import android.view.DragEvent;
+import android.view.DragAndDropPermissions;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.LayoutInflater;
@@ -69,6 +71,7 @@ import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.view.animation.AccelerateDecelerateInterpolator;
+import android.webkit.MimeTypeMap;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
@@ -84,13 +87,20 @@ import androidx.recyclerview.widget.RecyclerView;
 
 import com.hyper.onestep.data.settings.OneStepSettings;
 import com.hyper.onestep.data.settings.OneStepSettingsStore;
+import com.hyper.onestep.data.settings.WorkspaceActivation;
+import com.hyper.onestep.data.settings.WorkspaceExperimentalSettings;
 import com.hyper.onestep.data.settings.TopAppListPolicy;
 import com.hyper.onestep.data.apps.LauncherAppRepository;
 import com.hyper.onestep.feature.embedding.EmbeddedAppHost;
-import com.hyper.onestep.feature.embedding.DismissedAppClosePolicy;
+import com.hyper.onestep.feature.embedding.WorkspaceTaskClient;
+import com.hyper.onestep.feature.embedding.WorkspaceTaskHost;
+import com.hyper.onestep.feature.embedding.WorkspaceHostedTaskProvider;
+import com.hyper.onestep.feature.embedding.WindowAnimationSurface;
+import com.hyper.onestep.feature.tasks.WorkspaceTaskHistoryEntry;
+import com.hyper.onestep.feature.tasks.WorkspaceWindowProtocol;
+import com.hyper.onestep.feature.embedding.ShelfTaskHost;
 import com.hyper.onestep.feature.embedding.DefaultHomeRoutingPolicy;
 import com.hyper.onestep.feature.embedding.EmbeddedStartEpochStore;
-import com.hyper.onestep.feature.embedding.HiddenActivityViewHost;
 import com.hyper.onestep.feature.embedding.HostedDisplayRotationController;
 import com.hyper.onestep.feature.drag.ImageDragSessionController;
 import com.hyper.onestep.feature.drag.ImageDragBridgeRegistry;
@@ -100,15 +110,15 @@ import com.hyper.onestep.feature.drag.ImageDragSourcePolicy;
 import com.hyper.onestep.feature.drag.ImageFileNamePolicy;
 import com.hyper.onestep.feature.drag.ImageShareTargetPolicy;
 import com.hyper.onestep.feature.logging.SessionLogRecorder;
+import com.hyper.onestep.feature.logging.WorkspaceDiagnostics;
 import com.hyper.onestep.feature.tasks.RunningTaskAppResolver;
+import com.hyper.onestep.feature.tasks.WorkspaceRunningTask;
+import com.hyper.onestep.feature.tasks.WorkspaceTaskChanges;
 import com.hyper.onestep.model.LauncherApp;
-import com.hyper.onestep.VirtualDisplayRegionRegistry;
 import com.hyper.onestep.dragshare.HyperDragDropBridge;
 import com.hyper.onestep.model.PinnedTaskState;
 import com.hyper.onestep.system.root.PersistentRootShell;
 import com.hyper.onestep.system.root.ShellCommandResult;
-import com.hyper.onestep.system.root.ZygiskHookConfig;
-import com.leaf.hyperdragshare.codex.DragShareAccessibilityService;
 import com.leaf.hyperdragshare.codex.TextSegmentationActivity;
 import com.hyper.onestep.system.ui.SystemUiController;
 import com.hyper.onestep.ui.background.BlurredBackgroundView;
@@ -123,16 +133,13 @@ import com.hyper.onestep.util.MimeUtils;
 import com.hyper.onestep.view.ContentView;
 import com.hyper.onestep.ui.widget.AppShortcutView;
 import com.hyper.onestep.ui.widget.TopAppStripAdapter;
-import com.hyper.onestep.ui.widget.FixedViewportFrameLayout;
-import com.hyper.onestep.ui.widget.PagingHorizontalScrollView;
 import com.hyper.onestep.ui.window.AppLaunchPlacement;
-import com.hyper.onestep.ui.window.EmptySideSlotClickPolicy;
 import com.hyper.onestep.ui.window.MainPaneFullscreenPolicy;
 import com.hyper.onestep.ui.window.OneStepWindowView;
 import com.hyper.onestep.ui.window.SlotShelfAnimationController;
 import com.hyper.onestep.ui.window.StagedSlotResumeController;
-import com.hyper.onestep.ui.window.SideWindowInputShieldController;
 import com.hyper.onestep.ui.window.WindowAnimationController;
+import com.hyper.onestep.ui.window.WorkspaceExperimentalLayout;
 import com.hyper.onestep.ui.window.WindowLayoutCalculator;
 import com.hyper.onestep.ui.window.WindowLayoutModePolicy;
 
@@ -145,6 +152,7 @@ import java.io.OutputStream;
 import java.lang.ref.WeakReference;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.function.Consumer;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;import java.util.HashSet;
@@ -156,6 +164,7 @@ import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
@@ -163,8 +172,6 @@ import java.util.function.BooleanSupplier;
 import static com.hyper.onestep.data.settings.OneStepSettings.CORNER_TRIGGER_SENSITIVITY_DEFAULT;
 import static com.hyper.onestep.data.settings.OneStepSettings.ONE_STEP_TRIGGER_AREA_SCALE_DEFAULT;
 import static com.hyper.onestep.data.settings.OneStepSettings.DEFAULT_SIDE_WINDOWS;
-import static com.hyper.onestep.data.settings.OneStepSettings.DESKTOP_PAGE_COLUMNS;
-import static com.hyper.onestep.data.settings.OneStepSettings.DESKTOP_PAGE_ROWS;
 import static com.hyper.onestep.data.settings.OneStepSettings.MAX_SIDE_WINDOWS;
 import static com.hyper.onestep.data.settings.OneStepSettings.TOP_APP_ICON_SCALE_DEFAULT;
 import static com.hyper.onestep.data.settings.OneStepSettings.TOP_APP_ICON_SIZE_DEFAULT_DP;
@@ -172,9 +179,6 @@ import static com.hyper.onestep.data.settings.OneStepSettings.TOP_APP_STRIP_SPAC
 import static com.hyper.onestep.data.settings.OneStepSettings.TOP_APP_STRIP_VERTICAL_PADDING_SCALE_DEFAULT;
 import static com.hyper.onestep.data.settings.OneStepSettings.TOP_NAV_CONTENT_HEIGHT_DP;
 import static com.hyper.onestep.data.settings.OneStepSettings.TOP_NAV_VERTICAL_MARGIN_SCALE_DEFAULT;
-import static com.hyper.onestep.data.settings.OneStepSettings.canUseSideWindowCount;
-import static com.hyper.onestep.data.settings.OneStepSettings.isSupportedGridLayout;
-import static com.hyper.onestep.data.settings.OneStepSettings.sanitizeAllowedSideWindowCount;
 import static com.hyper.onestep.data.settings.OneStepSettings.sanitizeCornerTriggerSensitivity;
 import static com.hyper.onestep.data.settings.OneStepSettings.oneStepTriggerAreaSizeDp;
 import static com.hyper.onestep.data.settings.OneStepSettings.sanitizeSideWindowCount;
@@ -197,8 +201,6 @@ public class MainActivity extends Activity {
     private static final int LAUNCHER_APP_LOAD_CACHED = 0;
     private static final int LAUNCHER_APP_LOAD_RELOAD = 1;
     private static final int LAUNCHER_APP_LOAD_THEME_REFRESH = 2;
-    static final String EXTRA_SHOW_DESKTOP_HOME =
-            "com.hyper.onestep.extra.SHOW_DESKTOP_HOME";
     static final String EXTRA_DEFAULT_DISPLAY_RELAY_ATTEMPTED =
             "com.hyper.onestep.extra.DEFAULT_DISPLAY_RELAY_ATTEMPTED";
     private static WeakReference<MainActivity> defaultDisplayInstance =
@@ -225,7 +227,7 @@ public class MainActivity extends Activity {
 
     /**
      * External automation hook (broadcast from OneStepModeReceiver).
-     * {@code targetMode} TRUE enters OneStep, FALSE exits, null toggles.
+     * TRUE and the legacy toggle action enter OneStep. Exit is handled by the workspace controls.
      */
     public static boolean requestOneStepModeFromExternal(Boolean targetMode) {
         MainActivity activity = defaultDisplayInstance.get();
@@ -236,17 +238,42 @@ public class MainActivity extends Activity {
             if (activity.activityDestroyed) {
                 return;
             }
-            boolean enter = targetMode == null ? !activity.multiWindowMode
-                    : targetMode.booleanValue();
-            if (enter) {
-                if (!activity.multiWindowMode) {
-                    activity.enterOneStepMode(false);
-                }
-            } else {
-                activity.exitOneStepMode();
+            if (!Boolean.FALSE.equals(targetMode) && !activity.multiWindowMode
+                    && !activity.exitOneStepPending) {
+                activity.enterOneStepMode(false);
             }
         });
         return true;
+    }
+
+    private static final String STATE_WORKSPACE_SIDE = "workspace.pendingSide";
+    private int pendingWorkspaceSide = WorkspaceLaunch.NO_SIDE;
+    private boolean workspaceEntryQueued;
+    private boolean workspaceTaskHandoffPending;
+    private WorkspaceLaunch.ForegroundTask pendingWorkspaceForeground;
+    private boolean workspaceBackgroundReturnPending;
+
+    private void scheduleWorkspaceEntry() {
+        if (pendingWorkspaceSide == WorkspaceLaunch.NO_SIDE || workspaceEntryQueued
+                || workspaceTaskHandoffPending || workspaceBackgroundReturnPending
+                || !activityResumed || activityDestroyed || workspace == null
+                || (workspaceTaskClient != null && workspaceTaskClient.isConnecting())) return;
+        workspaceEntryQueued = true;
+        androidx.core.view.OneShotPreDrawListener.add(workspace, () -> {
+            workspaceEntryQueued = false;
+            if (!activityResumed || activityDestroyed || exitOneStepPending || workspaceBackgroundReturnPending
+                    || workspace.getWidth() == 0
+                    || workspace.getHeight() == 0) return;
+            int side = pendingWorkspaceSide;
+            pendingWorkspaceSide = WorkspaceLaunch.NO_SIDE;
+            WorkspaceLaunch.ForegroundTask foreground = pendingWorkspaceForeground;
+            pendingWorkspaceForeground = null;
+            if (side != WorkspaceLaunch.NO_SIDE && !multiWindowMode) {
+                enterOneStepMode(side == WorkspaceLaunch.LEFT, foreground);
+                Log.i(TAG, "Opened standalone workspace, side=" + side);
+            }
+        });
+        workspace.invalidate();
     }
 
     private void startTextSegmentationInTask(String text, int touchX, int touchY) {
@@ -263,18 +290,15 @@ public class MainActivity extends Activity {
             startActivity(intent);
         }
     }
-    private static final int MAX_WINDOWS = MAX_SIDE_WINDOWS + 2;
+    private static final int MAX_WINDOWS = WorkspaceWindowProtocol.MAX_TASKS;
     private static final int REQUEST_PICK_BACKGROUND = 42;
-    private static final int REQUEST_EXPORT_LOG_STORAGE = 43;
     private static final int TOP_MEDIA_AREA_MIN_HEIGHT_DP = 116;
-    private static final int TOP_MEDIA_PLAYER_HEIGHT_DP = 76;
     private static final long PIP_MONITOR_INTERVAL_MS = 900L;
     private static final long PIP_MONITOR_RETRY_INTERVAL_MS = 2400L;
     private static final long PIP_MONITOR_IDLE_INTERVAL_MS = 4000L;
     private static final long RUNNING_TASK_MONITOR_INTERVAL_MS = 1500L;
     private static final long RUNNING_TASK_MONITOR_RETRY_INTERVAL_MS = 4000L;
     private static final long RUNNING_TASK_EVENT_REFRESH_DELAY_MS = 64L;
-    private static final int RUNNING_TASK_QUERY_LIMIT = 128;
     private static final long SUPERSEDED_DISPLAY_RELEASE_GRACE_MS = 5000L;
     private static final int TOP_NAV_VERTICAL_SPACING_DEFAULT_DP = 20;
     private static final int TOP_BAR_HEIGHT_DEFAULT_DP = 74;
@@ -309,9 +333,7 @@ public class MainActivity extends Activity {
     private static final int VIRTUAL_DISPLAY_MIN_SHORT_EDGE_PX = 1080;
     private static final long POST_ANIMATION_NON_CRITICAL_WORK_DELAY_MS = 64L;
     private static final long CROSS_APP_ROUTE_RETRY_MS = 60L;
-    private static final long DEFAULT_HOME_RESTORE_DELAY_MS = 80L;
     private static final long HOSTED_DISPLAY_FOCUS_DELAY_MS = 80L;
-    private static final long DIRECT_BOOT_BRIDGE_PREWARM_RELEASE_DELAY_MS = 5000L;
     private static final int MAX_PENDING_CROSS_APP_ROUTES = 8;
     private static final long IMAGE_DRAG_CACHE_TTL_MS = 10L * 60L * 1000L;
     private static final long IMAGE_DRAG_CALLBACK_TIMEOUT_MS = 5000L;
@@ -351,6 +373,8 @@ public class MainActivity extends Activity {
     private final Set<String> taskBackedAppInstances = new HashSet<>();
     private final Map<Integer, LauncherApp> pendingShelvedSlots = new LinkedHashMap<>();
     private final List<Integer> sideSlotOrder = new ArrayList<>();
+    private int windowCapacity = WorkspaceWindowProtocol.NORMAL_TASK_CAPACITY;
+    private WorkspaceExperimentalSettings.Config experimental = WorkspaceExperimentalSettings.defaults();
     private final ArrayDeque<RoutedAppLaunch> pendingCrossAppRoutes = new ArrayDeque<>();
     private final Map<String, Intent> routedLaunchIntents = new HashMap<>();
     private PendingImageSharePromotion pendingImageSharePromotion;
@@ -366,12 +390,7 @@ public class MainActivity extends Activity {
     private Map<String, Integer> topAppLaunchCountCache = Collections.emptyMap();
     private boolean topAppUsageQueryPending;
     private boolean usageStatsAccessEnsured;
-    private List<LauncherApp> builtInDesktopApps = Collections.emptyList();
-    private LauncherApp builtInDesktopApp;
-    private boolean builtInDesktopResolutionFresh;
 
-    private static final String PREFERRED_EMBEDDED_DESKTOP_PACKAGE = "com.smartisanos.home";
-    private boolean oneStepDesktopSelected = true;
     private LauncherAppRepository launcherAppRepository;
     private final PersistentRootShell persistentRootShell = new PersistentRootShell();
     private boolean embeddingHintShown;
@@ -391,6 +410,7 @@ public class MainActivity extends Activity {
     private final ExecutorService runningTaskExecutor = Executors.newSingleThreadExecutor();
     private final ExecutorService launcherIconExecutor = Executors.newSingleThreadExecutor();
     private final ExecutorService imageDragIoExecutor = Executors.newSingleThreadExecutor();
+    private final ExecutorService dragShareTargetExecutor = Executors.newSingleThreadExecutor();
     private final Object rootInputBridgeStartLock = new Object();
     private boolean launcherIconReceiverRegistered;
     private LauncherApps launcherAppsManager;
@@ -450,8 +470,6 @@ public class MainActivity extends Activity {
     private boolean embeddedLayoutRefreshPending;
     private ViewTreeObserver embeddedLayoutRefreshObserver;
     private ViewTreeObserver.OnPreDrawListener embeddedLayoutRefreshPreDrawListener;
-    private final Runnable syncSideInputProtectionRunnable =
-            this::syncSideInputProtection;
 
     private final Runnable cornerTriggerPreviewHideRunnable = this::hideCornerTriggerPreview;
     private final Runnable drainCrossAppRoutesRunnable = this::drainCrossAppRoutes;
@@ -460,6 +478,7 @@ public class MainActivity extends Activity {
     private FrameLayout legacyPanel;
     private FrameLayout legacyRegionCard;
     private Dialog legacyRegionDialog;
+    private boolean dispatchingLegacyPanelTouch;
     private int hoveredNativeDropSlot = -1;
     private View nativeDropSlotHighlight;
     private boolean legacyPanelShown;
@@ -493,26 +512,14 @@ public class MainActivity extends Activity {
     private final OneStepWindowView.Callbacks windowViewCallbacks =
             new OneStepWindowView.Callbacks() {
                 @Override
-                public View createDesktopHome() {
-                    return oneStepDesktopSelected
-                            ? MainActivity.this.createDesktopHome() : null;
+                public boolean isSlotTransitionRunning() {
+                    return windowAnimationController != null
+                            && windowAnimationController.hasUnsettledLayout();
                 }
 
                 @Override
-                public void configureDesktopHomeViewport(OneStepWindowView windowView) {
-                    MainActivity.this.configureDesktopHomeViewport(windowView);
-                }
-
-                @Override
-                public void drawSharedBackground(Canvas canvas, View target) {
-                    if (oneStepBackgroundView != null) {
-                        oneStepBackgroundView.drawSharedBackground(canvas, target);
-                    }
-                }
-
-                @Override
-                public boolean isVerticalWindowLayout() {
-                    return verticalWindowLayout;
+                public boolean isDismissSwipeVertical() {
+                    return MainActivity.this.isDismissSwipeVertical();
                 }
 
                 @Override
@@ -527,9 +534,7 @@ public class MainActivity extends Activity {
 
                 @Override
                 public boolean canDismissSlot(int slot) {
-                    return slot >= 0 && slot < MAX_WINDOWS
-                            && (windowApps[slot] != null || isInternalSettingsSlot(slot)
-                            || isDesktopHomeSlot(slot));
+                    return canDismissSideWindow(slot);
                 }
 
                 @Override
@@ -549,16 +554,24 @@ public class MainActivity extends Activity {
 
                 @Override
                 public boolean shouldRetainEmbeddedSurface(int slot) {
-                    return slot >= 0 && slot < MAX_WINDOWS
+                    return slot >= 0 && slot < windowCapacity
                             && windowApps[slot] != null
-                            && embeddedHosts[slot] instanceof RootVirtualDisplayHost;
+                            && (embeddedHosts[slot] instanceof RootVirtualDisplayHost
+                                || embeddedHosts[slot] instanceof WorkspaceTaskHost);
+                }
+
+                @Override
+                public boolean isEmbeddedContentReady(int slot) {
+                    return slot < 0 || slot >= windowCapacity
+                            || !(embeddedHosts[slot] instanceof WorkspaceTaskHost host)
+                            || host.hasTask();
                 }
 
                 @Override
                 public boolean beginSideShelve(int slot) {
-                    return slot >= 0 && slot < MAX_WINDOWS && !isMainPaneSlot(slot)
+                    return slot >= 0 && slot < windowCapacity && !isMainPaneSlot(slot)
                             && !embeddedSlotClosing[slot] && !isWindowSwitchInputGated()
-                            && embeddedHosts[slot] instanceof RootVirtualDisplayHost
+                            && embeddedHosts[slot] instanceof ShelfTaskHost
                             && windowApps[slot] != null && !windowApps[slot].isHomeEntry()
                             && slotShelfAnimationController != null
                             && slotShelfAnimationController.begin(slot);
@@ -566,8 +579,8 @@ public class MainActivity extends Activity {
 
                 @Override
                 public boolean resumeSideShelve(int slot) {
-                    return slot >= 0 && slot < MAX_WINDOWS && !embeddedSlotClosing[slot]
-                            && embeddedHosts[slot] instanceof RootVirtualDisplayHost
+                    return slot >= 0 && slot < windowCapacity && !embeddedSlotClosing[slot]
+                            && embeddedHosts[slot] instanceof ShelfTaskHost
                             && slotShelfAnimationController != null
                             && slotShelfAnimationController.resumeOrPrepare(slot);
                 }
@@ -614,159 +627,6 @@ public class MainActivity extends Activity {
                     return handleNativeContentDrag(view, event);
                 }
             };
-    private final RootVirtualDisplayHost.Callbacks rootVirtualDisplayCallbacks =
-            new RootVirtualDisplayHost.Callbacks() {
-                @Override public LauncherApp[] windowApps() { return windowApps; }
-                @Override public OneStepWindowView[] windowViews() { return windowViews; }
-                @Override public boolean[] embeddedSlotClosing() { return embeddedSlotClosing; }
-                @Override public int shelvedTaskId(LauncherApp app) {
-                    if (app == null || settingsStore == null) {
-                        return -1;
-                    }
-                    return settingsStore.shelvedTaskId(app.instanceKey());
-                }
-                @Override public boolean onShelvedTaskPrepared(LauncherApp app, int taskId) {
-                    return app != null && settingsStore != null
-                            && settingsStore.saveShelvedTask(app.instanceKey(), taskId);
-                }
-                @Override public void onShelvedTaskConsumed(LauncherApp app, int taskId) {
-                    if (app != null && settingsStore != null) {
-                        settingsStore.removeShelvedTask(app.instanceKey(), taskId);
-                    }
-                    requestRunningTaskStatusRefresh();
-                }
-                @Override public Handler mainHandler() { return mainHandler; }
-                @Override public ExecutorService displayImePolicyExecutor() {
-                    return displayImePolicyExecutor;
-                }
-                @Override public ExecutorService sensorPolicyExecutor() {
-                    return sensorPolicyExecutor;
-                }
-                @Override public PersistentRootShell persistentRootShell() {
-                    return persistentRootShell;
-                }
-                @Override public EmbeddedStartEpochStore embeddedStartEpochStore() {
-                    return embeddedStartEpochStore;
-                }
-                @Override public Object rootInputBridgeStartLock() {
-                    return rootInputBridgeStartLock;
-                }
-                @Override public int embeddedStartEpoch() { return embeddedStartEpoch; }
-                @Override public boolean shouldRunEmbeddedStart(int startEpoch) {
-                    return MainActivity.this.shouldRunEmbeddedStart(startEpoch);
-                }
-                @Override public boolean isMainDisplaySlot(int slot) {
-                    return MainActivity.this.isMainDisplaySlot(slot);
-                }
-                @Override public boolean isMainPaneSlot(int slot) {
-                    return MainActivity.this.isMainPaneSlot(slot);
-                }
-                @Override public boolean isDualMainLayout() { return dualMainLayout; }
-                @Override public boolean isLargeScreenDevice() {
-                    return WindowLayoutModePolicy.isLargeScreen(
-                            getResources().getConfiguration().smallestScreenWidthDp);
-                }
-                @Override public boolean activateMainSlot(int slot) {
-                    return MainActivity.this.activateMainPane(slot, false);
-                }
-                @Override public boolean isActivityDestroyed() { return activityDestroyed; }
-                @Override public boolean isActivityResumed() { return activityResumed; }
-                @Override public boolean isWindowFrameAnimationRunning() {
-                    return isWindowAnimationRunning();
-                }
-                @Override public boolean isMultiWindowMode() { return multiWindowMode; }
-                @Override public boolean isWindowSlotEnabled(int slot) {
-                    return MainActivity.this.isWindowSlotEnabled(slot);
-                }
-                @Override public boolean suppressEmbeddedStarts() {
-                    return suppressEmbeddedStarts;
-                }
-                @Override public View workspace() { return workspace; }
-                @Override public int mainSlotSwitchPendingSlot() {
-                    return mainSlotSwitchPendingSlot;
-                }
-                @Override public int activeMainSlot() { return activeMainSlot; }
-                @Override public boolean claimStaleSensorUidOverrideRecovery() {
-                    if (staleSensorUidOverridesRecoveryAttempted) {
-                        return false;
-                    }
-                    staleSensorUidOverridesRecoveryAttempted = true;
-                    return true;
-                }
-                @Override public int latestPhysicalLandscapeRotation() {
-                    return getLatestPhysicalLandscapeRotation();
-                }
-                @Override public boolean hasGrantedSystemEmbeddingPermission() {
-                    return MainActivity.this.hasGrantedSystemEmbeddingPermission();
-                }
-                @Override public boolean isSystemAppInstall() {
-                    return MainActivity.this.isSystemAppInstall();
-                }
-                @Override public void showEmbeddingHint(String reason) {
-                    showEmbeddingHintIfNeeded(reason);
-                }
-                @Override public void showRootAuthorizationHint() {
-                    showRootAuthorizationHintIfNeeded();
-                }
-                @Override public void swapWithMain(int slot) {
-                    MainActivity.this.swapWithMain(slot);
-                }
-                @Override public int dp(float value) { return MainActivity.this.dp(value); }
-                @Override public Set<String> recordedSensorUidOverrides() {
-                    return getRecordedSensorUidOverrides();
-                }
-                @Override public void recordSensorUidOverride(String packageName) {
-                    MainActivity.this.recordSensorUidOverride(packageName);
-                }
-                @Override public void clearSensorUidOverrideRecord(String packageName) {
-                    MainActivity.this.clearSensorUidOverrideRecord(packageName);
-                }
-                @Override public long rootInputBridgeLastStartUptime() {
-                    return rootInputBridgeLastStartUptime;
-                }
-                @Override public void setRootInputBridgeLastStartUptime(long uptime) {
-                    rootInputBridgeLastStartUptime = uptime;
-                }
-                @Override public boolean claimTrustedDisplayRoleSetup() {
-                    if (trustedDisplayRoleSetupAttempted) {
-                        return false;
-                    }
-                    trustedDisplayRoleSetupAttempted = true;
-                    return true;
-                }
-                @Override public Rect[] calculateWindowRects() {
-                    return MainActivity.this.calculateWindowRects();
-                }
-                @Override public Intent consumeRoutedLaunchIntent(
-                        int slot, String packageName) {
-                    return MainActivity.this.consumeRoutedLaunchIntent(slot, packageName);
-                }
-                @Override public boolean onCrossAppLaunch(
-                        int sourceDisplayId, String sourcePackage,
-                        Intent intent, String targetPackage,
-                        String sharedImageMimeType,
-                        ParcelFileDescriptor sharedImageDescriptor) {
-                    return MainActivity.this.onCrossAppLaunch(
-                            sourceDisplayId, sourcePackage, intent, targetPackage,
-                            sharedImageMimeType, sharedImageDescriptor);
-                }
-                @Override public void onSystemTaskEvent(
-                        int event, int displayId, int taskId, String packageName,
-                        String componentName) {
-                    MainActivity.this.onSystemTaskEvent(
-                            event, displayId, taskId, packageName, componentName);
-                }
-                @Override public boolean onImageDragTouch(
-                        int sourceSlot, MotionEvent event) {
-                    return imageDragSessionController != null
-                            && imageDragSessionController.onTouch(sourceSlot, event);
-                }
-                @Override public void onHostedAppExitedAfterBack(
-                        int slot, LauncherApp app, Runnable afterDesktopTakeover) {
-                    MainActivity.this.onHostedAppExitedAfterBack(
-                            slot, app, afterDesktopTakeover);
-                }
-            };
     private OneStepSettingsStore settingsStore;
     private EmbeddedStartEpochStore embeddedStartEpochStore;
     private FrameLayout workspace;
@@ -809,7 +669,7 @@ public class MainActivity extends Activity {
             }, new StagedSlotResumeController.Callbacks() {
                 @Override
                 public boolean canResume() {
-                    return !activityDestroyed && activityResumed && multiWindowMode
+                    return !activityDestroyed && (activityResumed || (workspace != null && workspace.isShown())) && multiWindowMode
                             && !exitOneStepPending && !isWindowAnimationRunning();
                 }
 
@@ -833,9 +693,15 @@ public class MainActivity extends Activity {
     private boolean[] imageDragShareTargetEnabled = new boolean[0];
     private List<ImageDragShareEntry> imageDragShareEntries = Collections.emptyList();
     private final Rect imageDragShareHitRect = new Rect();
+    private final int[] imageDragShareLocation = new int[2];
     private boolean imageDragShareTargetsVisible;
     private int imageDragShareAnimationGeneration;
+    private Future<?> dragShareTargetQuery;
     private boolean nativeContentDragActive;
+    private Dialog nativeDropWindow;
+    private FrameLayout nativeDropSurface;
+    private int toolsTouchPointerId = -1;
+    private RecentMediaDrag recentMediaDrag;
     
     private static final int HYPERDRAG_BUILTIN_COUNT = 2;
     private final List<AppShortcutView> hyperDragBuiltInViews = new ArrayList<>();
@@ -854,6 +720,7 @@ public class MainActivity extends Activity {
     private boolean cornerTriggerTracking;
     private boolean cornerTriggerFromLeft;
     private boolean cornerTriggerConsumed;
+    private boolean imeTouchBlocked;
     private float cornerTriggerDownX;
     private float cornerTriggerDownY;
     private final int[] cornerTriggerLocationOnScreen = new int[2];
@@ -879,11 +746,10 @@ public class MainActivity extends Activity {
     private boolean fullHomeInitialized;
     private int lastHostDisplayWidth;
     private int lastHostDisplayHeight;
-    private FrameLayout directBootRootContainer;
-    private RootVirtualDisplayHost directBootBridgePrewarmHost;
-    private LauncherApp directBootPrewarmDesktopApp;
     private boolean embeddedResourcesReleased;
     private WindowAnimationController windowAnimationController;
+    private WorkspaceTaskClient workspaceTaskClient;
+    private boolean workspaceTaskPlacementQueued;
     private SlotShelfAnimationController slotShelfAnimationController;
     private boolean windowSwitchAnimationCritical;
     private int deferredWindowSwitchUiWork;
@@ -895,18 +761,13 @@ public class MainActivity extends Activity {
     private int mainSlotSwitchPendingOldSlot = -1;
     private int mainContentReplacementGeneration;
     private int mainContentReplacementPendingSlot = -1;
-    private int desktopTakeoverGeneration;
     private int pendingMainAppStartSlot = -1;
     private LauncherApp pendingMainAppStart;
     private int pendingInternalSettingsSlot = -1;
-    private int pendingDesktopHomeSlot = -1;
-    private boolean desktopHomeRequestPending;
     private long rootInputBridgeLastStartUptime;
     private boolean trustedDisplayRoleSetupAttempted;
     private volatile boolean suppressEmbeddedStarts;
     private volatile int embeddedStartEpoch;
-    private int desktopGridRows = DESKTOP_PAGE_ROWS;
-    private int desktopGridColumns = DESKTOP_PAGE_COLUMNS;
     private int topAppIconScalePct = TOP_APP_ICON_SCALE_DEFAULT;
     private int topAppStripSpacingScalePct = TOP_APP_STRIP_SPACING_SCALE_DEFAULT;
     private int topAppStripVerticalPaddingScalePct =
@@ -927,8 +788,10 @@ public class MainActivity extends Activity {
     private SystemUiController systemUiController;
     private SessionLogRecorder sessionLogRecorder;
     private OneStepSettingsPage settingsPanelController;
+    private boolean workspaceSettingsEditing;
+    private int settingsReturnSlot = -1;
+    private int directlyFocusedSlot = -1;
     private TopPanelController topPanelController;
-    private SideWindowInputShieldController sideInputShieldController;
     private ImageDragSessionController imageDragSessionController;
     private android.window.OnBackInvokedCallback systemBackCallback;
     private boolean pipMonitoringActive;
@@ -938,20 +801,19 @@ public class MainActivity extends Activity {
     private boolean pipDockApplied;
     private int pipTaskId = -1;
     private int pipMonitorGeneration;
+    private final WorkspaceTaskChanges workspaceTaskChanges =
+            new WorkspaceTaskChanges(this::requestRunningTaskStatusRefresh);
     private boolean runningTaskMonitoringActive;
     private boolean runningTaskQueryInFlight;
     private boolean runningTaskRefreshPending;
     private boolean runningTaskQueryFailureLogged;
     private int runningTaskMonitorGeneration;
-    private boolean defaultHomeRestorePending;
     private int hostedDisplayFocusGeneration;
     private boolean systemRecentsComponentResolved;
     private ComponentName systemRecentsComponent;
     private final Rect pipRestoreBounds = new Rect();
     private final Runnable flushDeferredWindowSwitchWorkRunnable =
             this::flushDeferredWindowSwitchWork;
-    private final Runnable showDesktopHomeRunnable = this::showDesktopHomeInMain;
-    private final Runnable restoreOneStepHomeRunnable = this::restoreOneStepHomeNow;
     private final Runnable pipMonitorRunnable = this::queryPipStateAsync;
     private final Runnable pipDockBoundsUpdateRunnable = this::requestPipDockFromSlot;
     private final Runnable runningTaskMonitorRunnable = this::queryRunningTaskStatusesAsync;
@@ -985,6 +847,20 @@ public class MainActivity extends Activity {
             setTheme(R.style.Theme_VanStep_TransparentNavigation);
         }
         super.onCreate(savedInstanceState);
+        pendingWorkspaceSide = savedInstanceState == null
+                ? WorkspaceLaunch.triggerSide(getIntent())
+                : savedInstanceState.getInt(STATE_WORKSPACE_SIDE, WorkspaceLaunch.NO_SIDE);
+        if (pendingWorkspaceSide != WorkspaceLaunch.NO_SIDE) {
+            pendingWorkspaceForeground = Build.VERSION.SDK_INT >= 35
+                    ? WorkspaceLaunch.foregroundTask(getIntent(), getInitialCaller())
+                    : WorkspaceLaunch.legacyForegroundTask(getIntent());
+        }
+        if (pendingWorkspaceSide != WorkspaceLaunch.NO_SIDE && WorkspaceLaunch.requiresForegroundTask(getIntent())
+                && pendingWorkspaceForeground == null) {
+            Log.i(TAG, "Ignoring gesture entry without a valid foreground task");
+            finish();
+            return;
+        }
         int activityDisplayId = getActivityDisplayId();
         if (activityDisplayId != Display.DEFAULT_DISPLAY) {
             nonDefaultDisplayHomeRelay = true;
@@ -1011,8 +887,8 @@ public class MainActivity extends Activity {
         defaultDisplayInstance = new WeakReference<>(this);
         Window hostWindow = getWindow();
         hostWindow.clearFlags(WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER);
-        hostWindow.setFormat(PixelFormat.OPAQUE);
-        hostWindow.setBackgroundDrawable(new ColorDrawable(Color.BLACK));
+        hostWindow.setFormat(PixelFormat.TRANSLUCENT);
+        hostWindow.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
             hostWindow.setStatusBarColor(Color.TRANSPARENT);
             hostWindow.setNavigationBarColor(
@@ -1049,11 +925,8 @@ public class MainActivity extends Activity {
         launcherApps = LauncherAppRepository.getCachedLauncherApps();
         recordLauncherIconConfiguration();
         reconcileTopAppListConfiguration();
-        loadBuiltInDesktopAppsForStartup();
-        reconcileDirectBootPrewarmDesktop();
-        setContentView(createDesktop());
+        setContentView(createWorkspace());
         slotShelfAnimationController = createSlotShelfAnimationController();
-        directBootRootContainer = null;
         finishFullHomeInitialization();
     }
 
@@ -1068,22 +941,8 @@ public class MainActivity extends Activity {
             cleanupStaleImageDragFiles();
         }
         registerLauncherIconChangeReceiver();
-        sideInputShieldController = new SideWindowInputShieldController(
-                this, MAX_WINDOWS, new SideWindowInputShieldController.Callbacks() {
-            @Override
-            public boolean shouldShieldSlot(int slot) {
-                return shouldShieldSideInput(slot);
-            }
-
-            @Override
-            public OneStepWindowView windowView(int slot) {
-                return slot >= 0 && slot < MAX_WINDOWS ? windowViews[slot] : null;
-            }
-        });
-        
-        
-        hostWindow.setFormat(PixelFormat.OPAQUE);
-        hostWindow.getDecorView().setBackgroundColor(Color.BLACK);
+        hostWindow.setFormat(PixelFormat.TRANSLUCENT);
+        setWorkspaceHandoffCover(pendingWorkspaceForeground != null);
         systemUiController = new SystemUiController(
                 this, this::shouldHideStatusBarForOneStep,
                 () -> fullHomeInitialized && !directBootHome,
@@ -1093,18 +952,15 @@ public class MainActivity extends Activity {
         applyStatusBarForCurrentMode();
         registerSystemBackCallback();
         logSystemPermissionState();
+        initializeWorkspaceTasks();
         createEmbeddedHosts();
         initializeHostedLandscapeOrientationForwarding();
-        prewarmRootInputBridge();
         renderWindows();
-        mainHandler.post(this::requestDesktopHomeInMain);
         initMediaMonitoring();
         initAmapNavigationMonitoring();
         recordHostDisplaySize();
         fullHomeInitialized = true;
-        requestLauncherAppLoad("initial HOME load", LAUNCHER_APP_LOAD_CACHED);
-        mainHandler.postDelayed(this::releaseDirectBootBridgePrewarmHost,
-                DIRECT_BOOT_BRIDGE_PREWARM_RELEASE_DELAY_MS);
+        requestLauncherAppLoad("initial workspace load", LAUNCHER_APP_LOAD_CACHED);
         if (activityLifecycleResumed) {
             resumeFullHome();
         }
@@ -1119,6 +975,10 @@ public class MainActivity extends Activity {
             return;
         }
         if (!fullHomeInitialized) {
+            return;
+        }
+        if (!WorkspaceActivation.isEnabled(this)) {
+            leaveDisabledWorkspace();
             return;
         }
         if (kernelSuAuthorizationReturnPending && !kernelSuAuthorizationRecoveryInFlight) {
@@ -1163,7 +1023,6 @@ public class MainActivity extends Activity {
         if (settingsPanelController != null) {
             settingsPanelController.onRootAuthorizationGranted();
         }
-        prewarmRootInputBridge();
         scheduleHostedDisplayFocus("ROOT authorization granted");
     }
 
@@ -1176,6 +1035,13 @@ public class MainActivity extends Activity {
         if (action == MotionEvent.ACTION_DOWN) {
             cornerTriggerTracking = false;
             cornerTriggerConsumed = false;
+            imeTouchBlocked = multiWindowMode && workspaceTaskClient != null
+                    && workspaceTaskClient.isInputMethodTouch(event.getRawX(), event.getRawY());
+            if (imeTouchBlocked) {
+                WorkspaceDiagnostics.info("ime_touch", "stream=" + event.getDownTime()
+                        + " stage=blocked_on_workspace");
+                return true;
+            }
             if (!multiWindowMode) {
                 View trigger = findCornerTrigger(event.getRawX(), event.getRawY());
                 if (trigger != null) {
@@ -1185,8 +1051,9 @@ public class MainActivity extends Activity {
                     cornerTriggerDownY = event.getRawY();
                 }
             }
-        } else if (cornerTriggerConsumed) {
+        } else if (imeTouchBlocked || cornerTriggerConsumed) {
             if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                imeTouchBlocked = false;
                 cornerTriggerConsumed = false;
             }
             return true;
@@ -1254,9 +1121,9 @@ public class MainActivity extends Activity {
         applyStatusBarForCurrentMode();
         hostedDisplayRotationController.enable();
         resumeMediaMonitoring();
-        startPipMonitoring();
-        scheduleSideInputProtectionSync();
         scheduleHostedDisplayFocus("OneStep resumed");
+        if (workspaceTaskClient != null) workspaceTaskClient.retryIfDisconnected();
+        scheduleWorkspaceEntry();
     }
 
     @Override
@@ -1374,7 +1241,6 @@ public class MainActivity extends Activity {
         try {
             launcherIconExecutor.execute(() -> {
                 List<LauncherApp> refreshedApps = null;
-                List<LauncherApp> refreshedDesktopApps = null;
                 RuntimeException loadError = null;
                 try {
                     if (loadMode == LAUNCHER_APP_LOAD_THEME_REFRESH) {
@@ -1384,15 +1250,13 @@ public class MainActivity extends Activity {
                     } else {
                         refreshedApps = launcherAppRepository.loadLauncherApps();
                     }
-                    refreshedDesktopApps = launcherAppRepository.loadHomeApps();
                 } catch (RuntimeException e) {
                     loadError = e;
                 }
                 List<LauncherApp> result = refreshedApps;
-                List<LauncherApp> desktopResult = refreshedDesktopApps;
                 RuntimeException error = loadError;
                 mainHandler.post(() -> finishLauncherIconRefresh(
-                        reason, loadMode, startedAt, result, desktopResult, error));
+                        reason, loadMode, startedAt, result, error));
             });
         } catch (RuntimeException e) {
             launcherIconRefreshInFlight = false;
@@ -1402,11 +1266,10 @@ public class MainActivity extends Activity {
 
     private void finishLauncherIconRefresh(
             String reason, int loadMode, long startedAt, List<LauncherApp> refreshedApps,
-            List<LauncherApp> refreshedDesktopApps, RuntimeException error) {
+            RuntimeException error) {
         launcherIconRefreshInFlight = false;
         if (!activityDestroyed && error == null && refreshedApps != null) {
             applyRefreshedLauncherApps(refreshedApps);
-            applyRefreshedBuiltInDesktopApps(refreshedDesktopApps);
             Log.i(TAG, "Loaded launcher apps: reason=" + reason
                     + ", mode=" + loadMode + ", count=" + refreshedApps.size()
                     + ", elapsedMs=" + (SystemClock.elapsedRealtime() - startedAt));
@@ -1449,10 +1312,6 @@ public class MainActivity extends Activity {
             if (current == null) {
                 continue;
             }
-            if (builtInDesktopApp != null
-                    && builtInDesktopApp.componentName.equals(current.componentName)) {
-                continue;
-            }
             LauncherApp refreshed = refreshedByInstance.get(current.instanceKey());
             if (refreshed == null && current.isCurrentUser()) {
                 refreshed = refreshedByPackage.get(current.packageName);
@@ -1484,39 +1343,38 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void applyRefreshedBuiltInDesktopApps(List<LauncherApp> refreshedApps) {
-        if (refreshedApps == null) {
-            return;
+    @Override
+    @android.annotation.TargetApi(35)
+    public void onNewIntent(Intent intent, android.app.ComponentCaller caller) {
+        pendingWorkspaceForeground = WorkspaceLaunch.foregroundTask(intent, caller);
+        if (pendingWorkspaceForeground != null && (!multiWindowMode || workspaceBackgroundReturnPending)) {
+            setWorkspaceHandoffCover(true);
         }
-        builtInDesktopApps = refreshedApps;
-        oneStepDesktopSelected = settingsStore.isOneStepDesktopSelected();
-        ComponentName selectedComponent = settingsStore.getBuiltInDesktopComponent();
-        LauncherApp selected = oneStepDesktopSelected
-                ? null : findAppByComponent(refreshedApps, selectedComponent);
-        if (!oneStepDesktopSelected && selected == null) {
-            oneStepDesktopSelected = true;
-            settingsStore.saveOneStepDesktop();
-        }
-        builtInDesktopApp = selected;
-        if (!settingsStore.isDesktopPreferenceExplicitlySet()) {
-            applyPreferredEmbeddedDesktopDefault();
-        }
-        if (selected != null) {
-            for (int slot = 0; slot < windowApps.length; slot++) {
-                LauncherApp current = windowApps[slot];
-                if (current != null && selected.componentName.equals(current.componentName)) {
-                    windowApps[slot] = selected;
-                }
-            }
-        }
-        updateSettingsPageViews();
-        renderWindows();
+        super.onNewIntent(intent, caller);
     }
 
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        if (Build.VERSION.SDK_INT < 35) {
+            pendingWorkspaceForeground = WorkspaceLaunch.legacyForegroundTask(intent);
+            if (pendingWorkspaceForeground != null && (!multiWindowMode || workspaceBackgroundReturnPending)) {
+                setWorkspaceHandoffCover(true);
+            }
+        }
+        if ((multiWindowMode || workspaceTaskHandoffPending || exitOneStepPending)
+                && isSystemHomeIntent(intent)) return;
         setIntent(intent);
+        pendingWorkspaceSide = WorkspaceLaunch.triggerSide(intent);
+        if (pendingWorkspaceSide != WorkspaceLaunch.NO_SIDE) {
+            if (WorkspaceLaunch.requiresForegroundTask(intent) && pendingWorkspaceForeground == null) {
+                pendingWorkspaceSide = WorkspaceLaunch.NO_SIDE;
+                if (!multiWindowMode && !workspaceTaskHandoffPending) cancelGestureEntry();
+                return;
+            }
+            scheduleWorkspaceEntry();
+            return;
+        }
         if (directBootHome) {
             if (isCurrentUserUnlocked()) {
                 initializeFullHomeAfterDirectBootUnlock();
@@ -1530,33 +1388,21 @@ public class MainActivity extends Activity {
             redirectHomeToDefaultDisplay();
             return;
         }
-        boolean desktopHomeRequest = isDesktopHomeRequestIntent(intent);
-        if (desktopHomeRequest && activityResumed) {
-            suppressEmbeddedStarts = false;
-            requestDesktopHomeInMain();
-            return;
-        }
-        if (desktopHomeRequest) {
-            overridePendingTransition(0, 0);
-        }
         suppressEmbeddedStarts = false;
         applyStatusBarForCurrentMode();
         hostedDisplayRotationController.enable();
         resumeMediaMonitoring();
-        startPipMonitoring();
-        if (desktopHomeRequest) {
-            mainHandler.post(this::requestDesktopHomeInMain);
-        }
-    }
-
-    private boolean isDesktopHomeRequestIntent(Intent intent) {
-        return isSystemHomeIntent(intent)
-                || (intent != null && intent.getBooleanExtra(EXTRA_SHOW_DESKTOP_HOME, false));
     }
 
     private boolean isSystemHomeIntent(Intent intent) {
         return intent != null && TextUtils.equals(Intent.ACTION_MAIN, intent.getAction())
                 && intent.hasCategory(Intent.CATEGORY_HOME);
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+        outState.putInt(STATE_WORKSPACE_SIDE, pendingWorkspaceSide);
     }
 
     @Override
@@ -1573,7 +1419,6 @@ public class MainActivity extends Activity {
                 ((RootVirtualDisplayHost) host).suspendHostedInputFocus();
             }
         }
-        sideSlotResumeController.pause();
         stopRunningTaskMonitoring();
         pauseMediaMonitoring();
         super.onPause();
@@ -1581,6 +1426,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onStop() {
+        finishNativeContentDrag();
         if (nonDefaultDisplayHomeRelay || directBootHome || !fullHomeInitialized) {
             super.onStop();
             return;
@@ -1590,8 +1436,20 @@ public class MainActivity extends Activity {
         hostedDisplayRotationController.clearLatestRotation();
         pauseMediaMonitoring();
         stopPipMonitoring(true);
-        suspendWindowInputRouting();
+        releaseWorkspaceForBackground();
         super.onStop();
+    }
+
+    private void releaseWorkspaceForBackground() {
+        if (workspaceTaskClient == null || activityDestroyed || !multiWindowMode || exitOneStepPending
+                || workspaceBackgroundReturnPending || workspaceTaskClient.keepsWorkspaceOnStop()) return;
+        workspaceBackgroundReturnPending = true;
+        suspendEmbeddedStartsForFullscreen();
+        returnWorkspaceTasks(null, success -> {
+            workspaceBackgroundReturnPending = false;
+            if (success && !activityDestroyed) resetReturnedWorkspace();
+            else scheduleWorkspaceEntry();
+        });
     }
 
     @Override
@@ -1611,7 +1469,6 @@ public class MainActivity extends Activity {
         }
         if (hasFocus) {
             applyStatusBarForCurrentMode();
-            scheduleSideInputProtectionSync();
         }
     }
 
@@ -1682,7 +1539,15 @@ public class MainActivity extends Activity {
 
     private void applyStatusBarForCurrentMode() {
         if (systemUiController != null) {
+            updateSettingsInputWindow();
             systemUiController.apply();
+        }
+    }
+
+    private void updateSettingsInputWindow() {
+        if (systemUiController != null && !activityDestroyed) {
+            systemUiController.setHostTextInputActive(workspaceSettingsEditing
+                    && !exitOneStepPending && isInternalSettingsSlot(activeMainSlot));
         }
     }
 
@@ -1707,7 +1572,6 @@ public class MainActivity extends Activity {
                 && defaultActivity != this) {
             defaultActivity.scheduleHostedDisplayFocus("virtual HOME redirected");
             defaultActivity.suppressEmbeddedStarts = false;
-            defaultActivity.requestDesktopHomeInMain();
             finish();
             overridePendingTransition(0, 0);
             return;
@@ -1719,7 +1583,6 @@ public class MainActivity extends Activity {
             return;
         }
         Intent redirectIntent = new Intent(this, HomeRedirectActivity.class)
-                .putExtra(EXTRA_SHOW_DESKTOP_HOME, true)
                 .putExtra(EXTRA_DEFAULT_DISPLAY_RELAY_ATTEMPTED, true)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         try {
@@ -1750,8 +1613,8 @@ public class MainActivity extends Activity {
             }
         }
         for (EmbeddedAppHost host : embeddedHosts) {
-            if (host instanceof RootVirtualDisplayHost
-                    && ((RootVirtualDisplayHost) host).isShelvingTask(taskId)) {
+            if (host instanceof ShelfTaskHost
+                    && ((ShelfTaskHost) host).isShelvingTask(taskId)) {
                 return true;
             }
         }
@@ -1784,7 +1647,7 @@ public class MainActivity extends Activity {
         requestRunningTaskStatusRefresh();
         promotePendingImageShareIfReady(
                 event, displayId, packageName, componentName);
-        if (activityDestroyed || activeMainSlot < 0 || activeMainSlot >= MAX_WINDOWS) {
+        if (activityDestroyed || activeMainSlot < 0 || activeMainSlot >= windowCapacity) {
             return;
         }
         LauncherApp currentMainApp = windowApps[activeMainSlot];
@@ -1796,7 +1659,6 @@ public class MainActivity extends Activity {
                 && isSystemRecentsTask(packageName, componentName);
         if (systemRecentsMovedToFront) {
             if (displayId == Display.DEFAULT_DISPLAY && !isOneStepDefaultHome()) {
-                cancelPendingOneStepHomeRestore();
                 Log.i(TAG, "Leave default-display recents to the configured system HOME");
                 return;
             }
@@ -1844,12 +1706,10 @@ public class MainActivity extends Activity {
                         hostedSlot, taskId, packageName, componentName);
                 return;
             }
-            LauncherApp mainApp = activeMainSlot >= 0 && activeMainSlot < MAX_WINDOWS
+            LauncherApp mainApp = activeMainSlot >= 0 && activeMainSlot < windowCapacity
                     ? windowApps[activeMainSlot] : null;
-            boolean homeShownInMain = mainApp != null && mainApp.isHomeEntry()
-                    || isDesktopHomeSlot(activeMainSlot);
-            if (homeShownInMain
-                    && !isBuiltInDesktopHomeTask(packageName, componentName)) {
+            boolean homeShownInMain = mainApp != null && mainApp.isHomeEntry();
+            if (homeShownInMain) {
                 Log.i(TAG, "Claim app opened over hosted desktop into slot: "
                         + packageName + ", task=" + taskId);
                 addOrFocusLatestApp(packageName);
@@ -1867,7 +1727,7 @@ public class MainActivity extends Activity {
             
             RootVirtualDisplayHost frontHost = findRootVirtualDisplayHost(displayId);
             int frontSlot = frontHost.getSlot();
-            LauncherApp frontApp = frontSlot >= 0 && frontSlot < MAX_WINDOWS
+            LauncherApp frontApp = frontSlot >= 0 && frontSlot < windowCapacity
                     ? windowApps[frontSlot] : null;
             if (!activityLifecycleResumed && frontApp != null && !frontApp.isHomeEntry()
                     && TextUtils.equals(frontApp.packageName, packageName)) {
@@ -1888,22 +1748,6 @@ public class MainActivity extends Activity {
             
             restoreReleasedEmbeddedApps();
             Log.i(TAG, "Route default-display HOME through OneStep containers");
-            requestDesktopHomeInMain();
-            return;
-        }
-        boolean systemDesktopMovedToDefaultDisplay = event
-                == RootVirtualDisplayBridge.TASK_EVENT_MOVED_TO_FRONT
-                && displayId == Display.DEFAULT_DISPLAY
-                && isBuiltInDesktopHomeTask(packageName, componentName);
-        if (systemDesktopMovedToDefaultDisplay) {
-            if (!isOneStepDefaultHome()) {
-                cancelPendingOneStepHomeRestore();
-                Log.i(TAG, "Keep configured system HOME in front: " + componentName);
-                return;
-            }
-            Log.i(TAG, "Restore OneStep after system HOME moved desktop to default display: "
-                    + componentName);
-            bringOneStepHomeToFront();
             return;
         }
         RootVirtualDisplayHost eventHost = findRootVirtualDisplayHost(displayId);
@@ -1930,8 +1774,7 @@ public class MainActivity extends Activity {
                 && currentApp.isHomeEntry()
                 && taskId > 0
                 && !TextUtils.isEmpty(packageName)
-                && !TextUtils.equals(packageName, getPackageName())
-                && !isBuiltInDesktopHomeTask(packageName, componentName)) {
+                && !TextUtils.equals(packageName, getPackageName())) {
             if (adoptHostedAppFromTaskEvent(
                     eventSlot, eventHost, taskId, packageName, componentName)) {
                 return;
@@ -1949,20 +1792,10 @@ public class MainActivity extends Activity {
                 && (TextUtils.equals(currentApp.packageName, packageName)
                 || (TextUtils.isEmpty(packageName)
                 && rootHost.matchesHostedTask(currentApp, taskId)));
-        boolean systemDesktopMovedToFront = event
-                == RootVirtualDisplayBridge.TASK_EVENT_MOVED_TO_FRONT
-                && displayId == rootHost.getDisplayId()
-                && isBuiltInDesktopHomeTask(packageName, componentName);
-        if (systemDesktopMovedToFront && rootHost.isHostedSurfaceRevealPending(currentApp)) {
-            Log.i(TAG, "Keep secondary desktop concealed while hosted app is launching: slot="
-                    + activeMainSlot + ", app=" + currentApp.packageName);
-            return;
-        }
         boolean hostedTaskMovedToFront = event
                 == RootVirtualDisplayBridge.TASK_EVENT_MOVED_TO_FRONT
                 && displayId == rootHost.getDisplayId()
-                && !TextUtils.equals(packageName, getPackageName())
-                && !systemDesktopMovedToFront;
+                && !TextUtils.equals(packageName, getPackageName());
         if (hostedTaskMovedToFront
                 && rootHost.onHostedTaskMovedToFront(
                 currentApp, taskId, packageName)) {
@@ -1976,11 +1809,7 @@ public class MainActivity extends Activity {
             Log.i(TAG, "Take over desktop when hosted task removal starts: slot="
                     + activeMainSlot + ", task=" + taskId
                     + ", app=" + currentApp.packageName);
-            onHostedAppExitedAfterBack(activeMainSlot, currentApp, null);
-            return;
-        }
-        if (systemDesktopMovedToFront) {
-            handleHostedHomeRequest(activeMainSlot, currentApp, rootHost);
+            onHostedAppExitedAfterBack(activeMainSlot, currentApp);
             return;
         }
         if (displayId <= Display.DEFAULT_DISPLAY) {
@@ -1991,7 +1820,7 @@ public class MainActivity extends Activity {
     private boolean adoptHostedAppFromTaskEvent(
             int slot, RootVirtualDisplayHost host, int taskId,
             String packageName, String componentName) {
-        if (slot < 0 || slot >= MAX_WINDOWS || host == null
+        if (slot < 0 || slot >= windowCapacity || host == null
                 || !isMainPaneSlot(slot) || windowApps[slot] == null
                 || !windowApps[slot].isHomeEntry()
                 || TextUtils.equals(packageName, getPackageName())) {
@@ -2001,13 +1830,12 @@ public class MainActivity extends Activity {
         if (app == null || !TextUtils.equals(app.packageName, packageName)) {
             app = createLauncherAppForPackage(packageName);
         }
-        if (app == null || app.isHomeEntry() || isBuiltInDesktopPackage(app.packageName)
+        if (app == null || app.isHomeEntry()
                 || !host.adoptHostedTask(app, taskId)) {
             return false;
         }
         embeddedSyncGenerations[slot]++;
         windowApps[slot] = app;
-        windowViews[slot].hideDesktopHome();
         setHostedSurfaceAlpha(slot, 1f);
         windowViews[slot].setLiveAppVisible(true);
         renderWindows();
@@ -2033,44 +1861,6 @@ public class MainActivity extends Activity {
                 + ", app=" + removedApp.packageName);
     }
 
-    private void handleHostedHomeRequest(
-            int sourceSlot, LauncherApp currentApp, RootVirtualDisplayHost sourceHost) {
-        LauncherApp selectedDesktop = resolveBuiltInDesktopApp();
-        int existingDesktopSlot = selectedDesktop == null
-                ? -1 : findSlotByComponent(selectedDesktop.componentName);
-        boolean canKeepCurrentApp = findEmptySideSlot() >= 0
-                || (existingDesktopSlot >= 0 && existingDesktopSlot != sourceSlot
-                && !embeddedSlotClosing[existingDesktopSlot]);
-
-        Log.i(TAG, "Route hosted HOME through OneStep containers: sourceSlot="
-                + sourceSlot + ", app=" + currentApp.packageName
-                + ", keepCurrent=" + canKeepCurrentApp
-                + ", existingDesktopSlot=" + existingDesktopSlot);
-        if (canKeepCurrentApp) {
-            
-            
-            if (!sourceHost.restart(currentApp)) {
-                sourceHost.concealHostedSurfaceForDesktopTakeover(currentApp);
-            }
-        } else {
-            sourceHost.concealHostedSurfaceForDesktopTakeover(currentApp);
-        }
-        requestDesktopHomeInMain();
-    }
-
-    private void bringOneStepHomeToFront() {
-        if (!isOneStepDefaultHome()) {
-            cancelPendingOneStepHomeRestore();
-            return;
-        }
-        if (defaultHomeRestorePending) {
-            return;
-        }
-        defaultHomeRestorePending = true;
-        Log.i(TAG, "Restore OneStep after system HOME moved desktop to default display");
-        mainHandler.postDelayed(restoreOneStepHomeRunnable, DEFAULT_HOME_RESTORE_DELAY_MS);
-    }
-
     private void scheduleHostedDisplayFocus(String reason) {
         final int generation = ++hostedDisplayFocusGeneration;
         mainHandler.postDelayed(() -> {
@@ -2083,44 +1873,6 @@ public class MainActivity extends Activity {
 
     private void cancelScheduledHostedDisplayFocus() {
         hostedDisplayFocusGeneration++;
-    }
-
-    private void restoreOneStepHomeNow() {
-        defaultHomeRestorePending = false;
-        if (activityDestroyed) {
-            return;
-        }
-        if (!isOneStepDefaultHome()) {
-            Log.i(TAG, "Cancel OneStep HOME restore because the default HOME changed");
-            return;
-        }
-        Intent homeIntent = new Intent(this, MainActivity.class)
-                .putExtra(EXTRA_SHOW_DESKTOP_HOME, true)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
-                        | Intent.FLAG_ACTIVITY_CLEAR_TOP
-                        | Intent.FLAG_ACTIVITY_SINGLE_TOP
-                        | Intent.FLAG_ACTIVITY_NO_ANIMATION);
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                ActivityOptions options = ActivityOptions.makeBasic();
-                options.setLaunchDisplayId(Display.DEFAULT_DISPLAY);
-                startActivity(homeIntent, options.toBundle());
-            } else {
-                startActivity(homeIntent);
-            }
-            overridePendingTransition(0, 0);
-        } catch (ActivityNotFoundException | SecurityException e) {
-            Log.e(TAG, "Unable to restore OneStep after system HOME", e);
-            requestDesktopHomeInMain();
-        }
-    }
-
-    private void cancelPendingOneStepHomeRestore() {
-        if (!defaultHomeRestorePending) {
-            return;
-        }
-        defaultHomeRestorePending = false;
-        mainHandler.removeCallbacks(restoreOneStepHomeRunnable);
     }
 
     private boolean isOneStepDefaultHome() {
@@ -2137,43 +1889,6 @@ public class MainActivity extends Activity {
         }
     }
 
-    private boolean isBuiltInDesktopPackage(String packageName) {
-        if (TextUtils.isEmpty(packageName)) {
-            return false;
-        }
-        if (builtInDesktopApp != null
-                && TextUtils.equals(builtInDesktopApp.packageName, packageName)) {
-            return true;
-        }
-        for (LauncherApp desktopApp : builtInDesktopApps) {
-            if (desktopApp != null
-                    && TextUtils.equals(desktopApp.packageName, packageName)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private boolean isBuiltInDesktopHomeTask(String packageName, String componentName) {
-        if (!isBuiltInDesktopPackage(packageName) || TextUtils.isEmpty(componentName)) {
-            return false;
-        }
-        ComponentName taskComponent = ComponentName.unflattenFromString(componentName);
-        if (taskComponent == null) {
-            return false;
-        }
-        if (builtInDesktopApp != null
-                && taskComponent.equals(builtInDesktopApp.componentName)) {
-            return true;
-        }
-        for (LauncherApp desktopApp : builtInDesktopApps) {
-            if (desktopApp != null && taskComponent.equals(desktopApp.componentName)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
     private boolean isSystemRecentsTask(String packageName, String componentName) {
         if (TextUtils.isEmpty(componentName)) {
             return false;
@@ -2186,8 +1901,7 @@ public class MainActivity extends Activity {
         if (configuredRecents != null) {
             return configuredRecents.equals(taskComponent);
         }
-        return isBuiltInDesktopPackage(packageName)
-                && taskComponent.getClassName().endsWith("RecentsActivity");
+        return false;
     }
 
     private ComponentName resolveSystemRecentsComponent() {
@@ -2228,7 +1942,15 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        hideLegacyPanel();
+        setWorkspaceNavigationActive(false);
         activityDestroyed = true;
+        cancelDragShareTargetQuery();
+        dragShareTargetExecutor.shutdownNow();
+        if (workspaceTaskClient != null) {
+            workspaceTaskClient.close();
+            workspaceTaskClient = null;
+        }
         sideSlotResumeController.cancel();
         if (topAppStripScrollView != null) {
             topAppStripScrollView.setAdapter(null);
@@ -2239,7 +1961,6 @@ public class MainActivity extends Activity {
             super.onDestroy();
             return;
         }
-        releaseDirectBootBridgePrewarmHost();
         if (hyperDragDropHost != null) {
             endHyperDragDropSession();
             HyperDragDropBridge.unregister(hyperDragDropHost);
@@ -2294,17 +2015,10 @@ public class MainActivity extends Activity {
         mainHandler.removeCallbacks(retryPendingBusyAddOrFocusRunnable);
         pendingBusyAddOrFocusApp = null;
         mainHandler.removeCallbacks(flushDeferredWindowSwitchWorkRunnable);
-        mainHandler.removeCallbacks(showDesktopHomeRunnable);
-        mainHandler.removeCallbacks(restoreOneStepHomeRunnable);
         mainHandler.removeCallbacks(pipMonitorRunnable);
         mainHandler.removeCallbacks(pipDockBoundsUpdateRunnable);
         mainHandler.removeCallbacks(runningTaskMonitorRunnable);
-        mainHandler.removeCallbacks(syncSideInputProtectionRunnable);
         cancelScheduledEmbeddedSlotRefresh();
-        if (sideInputShieldController != null) {
-            sideInputShieldController.release();
-            sideInputShieldController = null;
-        }
         windowSwitchAnimationCritical = false;
         deferredWindowSwitchUiWork = 0;
         pendingCrossAppRoutes.clear();
@@ -2379,24 +2093,9 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void exportSessionLog() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
-                && checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)
-                != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE},
-                    REQUEST_EXPORT_LOG_STORAGE);
-            return;
-        }
-        performSessionLogExport();
-    }
-
-    private void performSessionLogExport() {
+    private void exportSessionLog(String diagnosticSummary) {
         SessionLogRecorder recorder = sessionLogRecorder;
-        if (recorder == null) {
-            Toast.makeText(this, "日志记录器未启动", Toast.LENGTH_SHORT).show();
-            return;
-        }
-        boolean accepted = recorder.export(result -> mainHandler.post(() -> {
+        SessionLogRecorder.ExportCallback callback = result -> mainHandler.post(() -> {
             if (activityDestroyed) {
                 return;
             }
@@ -2404,23 +2103,12 @@ public class MainActivity extends Activity {
                     ? "日志已导出：Download/" + result.getFileName()
                     : "日志导出失败：" + result.getErrorMessage();
             Toast.makeText(MainActivity.this, message, Toast.LENGTH_LONG).show();
-        }));
+        });
+        boolean accepted = recorder == null
+                ? SessionLogRecorder.exportSnapshot(this, diagnosticSummary, callback)
+                : recorder.export(diagnosticSummary, callback);
         Toast.makeText(this, accepted ? "正在导出日志…" : "日志正在导出",
                 Toast.LENGTH_SHORT).show();
-    }
-
-    @Override
-    public void onRequestPermissionsResult(int requestCode, String[] permissions,
-            int[] grantResults) {
-        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-        if (requestCode != REQUEST_EXPORT_LOG_STORAGE) {
-            return;
-        }
-        if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
-            performSessionLogExport();
-        } else {
-            Toast.makeText(this, "未获得存储权限，无法导出日志", Toast.LENGTH_SHORT).show();
-        }
     }
 
     @SuppressLint("GestureBackNavigation")
@@ -2448,7 +2136,6 @@ public class MainActivity extends Activity {
 
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(Color.BLACK);
-        directBootRootContainer = root;
 
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
@@ -2472,64 +2159,6 @@ public class MainActivity extends Activity {
         content.addView(label, labelParams);
         root.addView(content, matchFrame());
         setContentView(root);
-        root.post(this::prewarmDirectBootRootBridge);
-    }
-
-    private void prewarmDirectBootRootBridge() {
-        if (!directBootHome || activityDestroyed || directBootBridgePrewarmHost != null) {
-            return;
-        }
-        RootVirtualDisplayHost prewarmHost = new RootVirtualDisplayHost(
-                this, this, 0, rootVirtualDisplayCallbacks, true);
-        if (!prewarmHost.hasRootAccess()) {
-            prewarmHost.release();
-            return;
-        }
-        directBootBridgePrewarmHost = prewarmHost;
-        prewarmHost.ensureRootInputBridgeStarted();
-        ComponentName desktopComponent =
-                OneStepSettingsStore.getDirectBootBuiltInDesktopComponent(this);
-        if (desktopComponent != null) {
-            try {
-                LauncherApp desktopApp = new LauncherAppRepository(this)
-                        .loadHomeApp(desktopComponent);
-                if (desktopApp != null && directBootRootContainer != null) {
-                    directBootPrewarmDesktopApp = desktopApp;
-                    directBootRootContainer.addView(prewarmHost.getView(), 0, matchFrame());
-                    prewarmHost.prepareDirectBootDisplay(desktopApp);
-                }
-            } catch (RuntimeException e) {
-                Log.w(TAG, "Direct Boot desktop prelaunch unavailable", e);
-            }
-        }
-        Log.i(TAG, "Prewarming root display bridge during Direct Boot: desktop="
-                + (directBootPrewarmDesktopApp == null ? "none"
-                : directBootPrewarmDesktopApp.componentKey()));
-    }
-
-    private void releaseDirectBootBridgePrewarmHost() {
-        RootVirtualDisplayHost prewarmHost = directBootBridgePrewarmHost;
-        LauncherApp prewarmDesktop = directBootPrewarmDesktopApp;
-        directBootBridgePrewarmHost = null;
-        directBootPrewarmDesktopApp = null;
-        if (prewarmDesktop != null && windowApps[0] != null
-                && prewarmDesktop.isSameInstance(windowApps[0])) {
-            windowApps[0] = null;
-        }
-        if (prewarmHost != null) {
-            prewarmHost.release();
-        }
-    }
-
-    private void reconcileDirectBootPrewarmDesktop() {
-        if (directBootBridgePrewarmHost == null) {
-            return;
-        }
-        if (directBootPrewarmDesktopApp != null && builtInDesktopApp != null
-                && directBootPrewarmDesktopApp.isSameInstance(builtInDesktopApp)) {
-            return;
-        }
-        releaseDirectBootBridgePrewarmHost();
     }
 
     private void registerDirectBootUnlockReceiver() {
@@ -2579,7 +2208,6 @@ public class MainActivity extends Activity {
     }
 
     private void releaseDirectBootResources() {
-        releaseDirectBootBridgePrewarmHost();
         mainHandler.removeCallbacksAndMessages(null);
         mediaRootExecutor.shutdownNow();
         hookSettingsExecutor.shutdownNow();
@@ -2615,28 +2243,24 @@ public class MainActivity extends Activity {
     }
 
     @SuppressLint("MissingPermission")
-    private View createDesktop() {
+    private View createWorkspace() {
         FrameLayout root = new FrameLayout(this);
         rootContainer = root;
+        if (pendingWorkspaceForeground != null) setWorkspaceHandoffCover(true);
         root.setOnApplyWindowInsetsListener((view, insets) -> {
             updateBottomGestureSafeInsetHeight(insets);
             return insets;
         });
         root.setOnDragListener(this::handleNativeContentDrag);
         root.setBackground(makeWallpaperFallback());
-        try {
-            root.setBackground(WallpaperManager.getInstance(this).getDrawable());
-        } catch (RuntimeException ignored) {
-            root.setBackground(makeWallpaperFallback());
-        }
 
         oneStepBackgroundView = new BlurredBackgroundView(
                 this,
                 visualEffectExecutor,
                 this::loadCurrentListBackgroundDrawable,
                 () -> windowSwitchAnimationCritical,
-                () -> activityDestroyed,
-                this::invalidateWindowPlaceholderBackgrounds);
+                () -> activityDestroyed);
+        oneStepBackgroundView.setBlurEnabled(settingsStore.isBackgroundBlurEnabled());
         root.addView(oneStepBackgroundView, matchFrame());
 
         workspace = new FrameLayout(this);
@@ -2649,6 +2273,7 @@ public class MainActivity extends Activity {
             int height = bottom - top;
             int oldWidth = oldRight - oldLeft;
             int oldHeight = oldBottom - oldTop;
+            if (width > 0 && height > 0) scheduleWorkspaceEntry();
             if (activityDestroyed || oldWidth <= 0 || oldHeight <= 0
                     || width <= 0 || height <= 0
                     || (width == oldWidth && height == oldHeight)) {
@@ -2672,12 +2297,7 @@ public class MainActivity extends Activity {
         topChromeContent.setOrientation(LinearLayout.VERTICAL);
         topChromeContent.setPadding(0, getStatusBarSpacingHeight(), 0, 0);
         topChromeContainer.addView(topChromeContent, matchFrame());
-        topChromeContent.addView(createTopMediaArea(), new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, getTopMediaAreaHeight()));
-        topChromeContent.addView(createTopNavigationBar(), new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, getTopNavHeight()));
-        topChromeContent.addView(createTopAppStrip(), new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, getTopAppStripHeight()));
+        appendTopChromeRows();
         FrameLayout.LayoutParams topChromeLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, getTopChromeHeight(), Gravity.TOP);
         root.addView(topChromeContainer, topChromeLp);
@@ -2689,34 +2309,7 @@ public class MainActivity extends Activity {
         multiWindowMode = false;
         initializeSideSlotOrder();
 
-        for (int i = 0; i < MAX_WINDOWS; i++) {
-            final int slot = i;
-            windowViews[i] = new OneStepWindowView(
-                    this, i == activeMainSlot, makeWindowPlaceholderBorder(), windowViewCallbacks);
-            windowViews[i].setMainWindowMode(isMainPaneSlot(i));
-            windowViews[i].setOnClickListener(v -> {
-                if (isWindowSwitchInputGated()) {
-                    return;
-                }
-                if (isMainPaneSlot(slot)) {
-                    activateMainPane(slot, true);
-                } else {
-                    handleSideSlotClick(slot);
-                }
-            });
-            windowViews[i].setOnLongClickListener(v -> {
-                if (isWindowSwitchInputGated()) {
-                    return true;
-                }
-                if (isMainPaneSlot(slot)) {
-                    activateMainPane(slot, true);
-                    syncEmbeddedSlot(slot);
-                } else {
-                    swapWithMain(slot);
-                }
-                return true;
-            });
-        }
+        for (int slot = 0; slot < windowCapacity; slot++) createWindowView(slot);
 
         mainPaneSwapControl = createMainPaneSwapControl();
         mainPaneSwapWindowManager = getWindowManager();
@@ -2727,9 +2320,37 @@ public class MainActivity extends Activity {
         return root;
     }
 
+    private void createWindowView(int slot) {
+        windowViews[slot] = new OneStepWindowView(
+                this, slot == activeMainSlot, windowViewCallbacks);
+        windowViews[slot].setMainWindowMode(isMainPaneSlot(slot));
+        windowViews[slot].setOnClickListener(v -> {
+            if (isWindowSwitchInputGated()) {
+                return;
+            }
+            if (isMainPaneSlot(slot)) {
+                activateMainPane(slot, true);
+            } else {
+                swapWithMain(slot);
+            }
+        });
+        windowViews[slot].setOnLongClickListener(v -> {
+            if (isWindowSwitchInputGated()) {
+                return true;
+            }
+            if (isMainPaneSlot(slot)) {
+                activateMainPane(slot, true);
+                syncEmbeddedSlot(slot);
+            } else {
+                swapWithMain(slot);
+            }
+            return true;
+        });
+    }
+
     private void initializeSideSlotOrder() {
         sideSlotOrder.clear();
-        for (int slot = 0; slot < MAX_WINDOWS; slot++) {
+        for (int slot = 0; slot < windowCapacity; slot++) {
             if (!isMainPaneSlot(slot)) {
                 sideSlotOrder.add(slot);
             }
@@ -2746,8 +2367,17 @@ public class MainActivity extends Activity {
 
     private void applyWindowLayout(boolean animate, Runnable onAnimationFinished,
                                    boolean allowSurfaceLayerAnimation) {
-        if (workspace == null) {
+        applyWindowLayout(animate, onAnimationFinished, allowSurfaceLayerAnimation, false);
+    }
+
+    private void applyWindowLayout(boolean animate, Runnable onAnimationFinished,
+                                   boolean allowSurfaceLayerAnimation, boolean linearHandoff) {
+        if (workspace == null || activityDestroyed) {
             return;
+        }
+        updateSettingsInputWindow();
+        if (windowAnimationController != null) {
+            windowAnimationController.completePendingLayout();
         }
         if (workspace.getWidth() == 0 || workspace.getHeight() == 0) {
             workspace.post(() -> applyWindowLayout(false, onAnimationFinished));
@@ -2756,12 +2386,11 @@ public class MainActivity extends Activity {
 
         appliedBottomGestureSpacingHeight = getBottomGestureSpacingHeight();
         Rect[] targetRects = calculateWindowRects();
-        suspendWindowInputRouting();
         updateScreenContainerBackground();
         ensureWindowChildren();
         updateMainPaneSwapControl(targetRects);
 
-        for (int slot = 0; slot < MAX_WINDOWS; slot++) {
+        for (int slot = 0; slot < windowCapacity; slot++) {
             // During an animated transition every currently-visible slot
             // stays visible so it glides to its (possibly offscreen) target
             // rect; hiding a departing slot here made it snap in place after
@@ -2779,10 +2408,11 @@ public class MainActivity extends Activity {
                 host.setRenderingEnabled(shouldRenderWindowSlot(slot));
             }
             windowViews[slot].setMainWindowMode(isMainPaneSlot(slot));
+            windowViews[slot].setDividerVisible(multiWindowMode);
         }
 
         Runnable layoutFinished = () -> {
-            for (int slot = 0; slot < MAX_WINDOWS; slot++) {
+            for (int slot = 0; slot < windowCapacity; slot++) {
                 boolean visible = shouldShowWindowSlot(slot);
                 windowViews[slot].setVisibility(visible ? View.VISIBLE : View.INVISIBLE);
                 EmbeddedAppHost host = embeddedHosts[slot];
@@ -2790,8 +2420,7 @@ public class MainActivity extends Activity {
                     host.setRenderingEnabled(shouldRenderWindowSlot(slot));
                 }
             }
-            restoreWindowInputRoutingAfterLayout();
-            configureMainDesktopHomeViewports();
+            scheduleWorkspaceTaskPlacement();
             keepMainPaneSwapControlOnTop();
             if (onAnimationFinished != null) {
                 onAnimationFinished.run();
@@ -2804,7 +2433,7 @@ public class MainActivity extends Activity {
 
         if (!animate || !hasLaidOutWindowFrames()) {
             cancelWindowSurfaceAnimation();
-            for (int slot = 0; slot < MAX_WINDOWS; slot++) {
+            for (int slot = 0; slot < windowCapacity; slot++) {
                 setWindowFrame(windowViews[slot], targetRects[slot]);
                 resetWindowTransform(windowViews[slot]);
             }
@@ -2813,7 +2442,7 @@ public class MainActivity extends Activity {
             return;
         }
 
-        animateWindowFrames(targetRects, layoutFinished, allowSurfaceLayerAnimation);
+        animateWindowFrames(targetRects, layoutFinished, allowSurfaceLayerAnimation, linearHandoff);
     }
 
     private boolean shouldRenderWindowSlot(int slot) {
@@ -2825,32 +2454,13 @@ public class MainActivity extends Activity {
     }
 
     private boolean shouldShowWindowSlot(int slot) {
+        if (shouldExpandWorkspaceSettings() && slot != activeMainSlot) return false;
         return isWindowSlotEnabled(slot) && !embeddedSlotClosing[slot]
                 && (multiWindowMode || slot == activeMainSlot);
     }
 
-    private void configureDesktopHomeViewport(OneStepWindowView windowView) {
-        if (windowView == null || workspace == null) {
-            return;
-        }
-        int viewportWidth = workspace.getWidth();
-        int viewportHeight = workspace.getHeight();
-        if (viewportWidth <= 0 || viewportHeight <= 0) {
-            return;
-        }
-        windowView.updateDesktopHomeViewport(viewportWidth, viewportHeight);
-    }
-
-    private void configureMainDesktopHomeViewports() {
-        configureDesktopHomeViewport(windowViews[activeMainSlot]);
-        int otherMainSlot = getOtherMainSlot(activeMainSlot);
-        if (otherMainSlot >= 0) {
-            configureDesktopHomeViewport(windowViews[otherMainSlot]);
-        }
-    }
-
     private void ensureWindowChildren() {
-        for (int slot = 0; slot < MAX_WINDOWS; slot++) {
+        for (int slot = 0; slot < windowCapacity; slot++) {
             OneStepWindowView windowView = windowViews[slot];
             if (windowView.getParent() != workspace) {
                 ViewParent parent = windowView.getParent();
@@ -2866,6 +2476,8 @@ public class MainActivity extends Activity {
         if (screenContainerBackground == null) {
             return;
         }
+        screenContainerBackground.setBackgroundColor(!multiWindowMode
+                && hasSwappableWindowContent(activeMainSlot) ? Color.BLACK : Color.TRANSPARENT);
         int topMargin = multiWindowMode ? getTopChromeHeight() : 0;
         int bottomMargin = getBottomGestureSpacingHeight();
         FrameLayout.LayoutParams layoutParams =
@@ -2879,27 +2491,86 @@ public class MainActivity extends Activity {
     }
 
     private Rect[] calculateWindowRects() {
-        int layoutFirstMainSlot = firstMainSlot;
-        int layoutSecondMainSlot = secondMainSlot;
-        if (mainPanesSwapped && secondMainSlot >= 0) {
-            layoutFirstMainSlot = secondMainSlot;
-            layoutSecondMainSlot = firstMainSlot;
+        Rect[] frames = calculateBaseWindowRects(multiWindowMode);
+        Rect area = workspaceWindowArea();
+        if (!multiWindowMode || !experimental.enabled() || area.isEmpty()) return frames;
+        if (shouldExpandWorkspaceSettings()) {
+            frames[activeMainSlot] = area;
+        } else if (!experimental.bounds().isEmpty()) {
+            List<Integer> slots = experimentalLayoutSlots();
+            List<Rect> defaults = WorkspaceExperimentalLayout.normalizedFrames(frames, area, slots);
+            WorkspaceExperimentalLayout.placeFrames(frames, area, slots,
+                    WorkspaceExperimentalLayout.resolve(defaults, experimental.bounds()));
         }
-        return WindowLayoutCalculator.calculate(
-                MAX_WINDOWS,
+        return frames;
+    }
+
+    private Rect workspaceWindowArea() {
+        int bottom = workspace.getHeight() - getBottomGestureSpacingHeight();
+        if (bottom <= 0) return new Rect();
+        return new Rect(0, Math.min(getTopChromeHeight(), bottom - 1), workspace.getWidth(), bottom);
+    }
+
+    private int layoutFirstMainSlot() {
+        return mainPanesSwapped && secondMainSlot >= 0 ? secondMainSlot : firstMainSlot;
+    }
+
+    private int layoutSecondMainSlot() {
+        return mainPanesSwapped && secondMainSlot >= 0 ? firstMainSlot : secondMainSlot;
+    }
+
+    private List<Integer> experimentalLayoutSlots() {
+        List<Integer> positions = new ArrayList<>(getEnabledWindowCount());
+        if (experimental.tiled() || experimental.custom()) {
+            for (int slot = 0; slot < windowCapacity; slot++) {
+                if (isWindowSlotEnabled(slot)) positions.add(slot);
+            }
+        } else {
+            positions.add(layoutFirstMainSlot());
+            if (secondMainSlot >= 0) positions.add(layoutSecondMainSlot());
+            positions.addAll(sideSlotOrder.subList(0, getVisibleSideWindowCount()));
+        }
+        return positions;
+    }
+
+    private Rect[] calculateBaseWindowRects(boolean multiWindow) {
+        int contentHeight = workspace.getHeight() - getBottomGestureSpacingHeight();
+        Rect[] frames = WindowLayoutCalculator.calculate(
+                windowCapacity,
                 workspace.getWidth(),
-                workspace.getHeight() - getBottomGestureSpacingHeight(),
+                contentHeight,
                 dp(2),
                 getTopChromeHeight(),
-                multiWindowMode,
+                multiWindow,
                 verticalWindowLayout,
                 activeMainSlot,
-                layoutFirstMainSlot,
-                layoutSecondMainSlot,
+                layoutFirstMainSlot(),
+                layoutSecondMainSlot(),
                 sideSlotOrder,
                 getVisibleSideWindowCount(),
                 mainOnLeft,
                 dp(3));
+        if (!multiWindow || !experimental.enabled() || workspace.getWidth() <= 0 || contentHeight <= 0) {
+            return frames;
+        }
+        Rect area = workspaceWindowArea();
+        if (experimental.tiled() || experimental.custom()) {
+            WorkspaceExperimentalLayout.placeGrid(frames, area, experimentalLayoutSlots(), dp(2));
+        } else if (getVisibleSideWindowCount() > MAX_SIDE_WINDOWS) {
+            WorkspaceExperimentalLayout.placeExtendedSplit(frames, area, layoutFirstMainSlot(),
+                    layoutSecondMainSlot(), sideSlotOrder.subList(0, getVisibleSideWindowCount()),
+                    verticalWindowLayout, mainOnLeft,
+                    workspace.getWidth() / (float) Math.max(1, workspace.getHeight()), dp(2));
+        }
+        return frames;
+    }
+
+    private boolean shouldExpandWorkspaceSettings() {
+        return multiWindowMode && experimental.enabled()
+                && (experimental.allWindowsTouch() || experimental.tiled() || experimental.custom()
+                || !experimental.bounds().isEmpty()
+                || getVisibleSideWindowCount() > MAX_SIDE_WINDOWS)
+                && (isInternalSettingsSlot(activeMainSlot) || pendingInternalSettingsSlot == activeMainSlot);
     }
 
     private ImageView createMainPaneSwapControl() {
@@ -2933,7 +2604,8 @@ public class MainActivity extends Activity {
         if (mainPaneSwapControl == null) {
             return;
         }
-        boolean visible = dualMainLayout && multiWindowMode
+        boolean visible = dualMainLayout && multiWindowMode && !experimental.tiled() && !experimental.custom()
+                && !shouldExpandWorkspaceSettings()
                 && firstMainSlot >= 0 && secondMainSlot >= 0
                 && firstMainSlot < targetRects.length && secondMainSlot < targetRects.length;
         if (!visible) {
@@ -3036,7 +2708,9 @@ public class MainActivity extends Activity {
 
     private void swapMainPanePositions() {
         if (!dualMainLayout || !multiWindowMode || secondMainSlot < 0
-                || exitOneStepPending || isWindowAnimationRunning()) {
+                || exitOneStepPending || isWindowAnimationRunning()
+                || !hasSwappableWindowContent(firstMainSlot)
+                || !hasSwappableWindowContent(secondMainSlot)) {
             return;
         }
         mainPanesSwapped = !mainPanesSwapped;
@@ -3044,7 +2718,7 @@ public class MainActivity extends Activity {
     }
 
     private boolean hasLaidOutWindowFrames() {
-        for (int slot = 0; slot < MAX_WINDOWS; slot++) {
+        for (int slot = 0; slot < windowCapacity; slot++) {
             if (!isWindowSlotEnabled(slot)) {
                 continue;
             }
@@ -3066,7 +2740,7 @@ public class MainActivity extends Activity {
     }
 
     private void animateWindowFrames(Rect[] targetRects, Runnable onAnimationFinished,
-                                     boolean allowSurfaceLayerAnimation) {
+                                     boolean allowSurfaceLayerAnimation, boolean linearHandoff) {
         long now = SystemClock.uptimeMillis();
         boolean rapidSwitch = lastWindowFrameSwitchAtUptimeMs > 0L
                 && now - lastWindowFrameSwitchAtUptimeMs
@@ -3083,7 +2757,7 @@ public class MainActivity extends Activity {
                 && !isInternalSettingsVisible();
         gateWindowSwitchInputForAnimation(switchAnimationMs);
         windowAnimationController.animate(
-                targetRects, onAnimationFinished, allowSurfaceLayer);
+                targetRects, onAnimationFinished, allowSurfaceLayer, linearHandoff);
     }
 
     private void cancelWindowSurfaceAnimation() {
@@ -3175,7 +2849,11 @@ public class MainActivity extends Activity {
     }
 
     private int getVisibleSideWindowCount() {
-        return Math.min(sideWindowCount, sideSlotOrder.size());
+        return Math.min(selectedSideWindowCount(), sideSlotOrder.size());
+    }
+
+    private int selectedSideWindowCount() {
+        return sanitizeSideWindowCount(sideWindowCount, experimental.sideWindowLimit());
     }
 
     private int getEnabledWindowCount() {
@@ -3309,12 +2987,7 @@ public class MainActivity extends Activity {
         shortcutViews.clear();
         topChromeContent.removeAllViews();
         topChromeContent.setPadding(0, getStatusBarSpacingHeight(), 0, 0);
-        topChromeContent.addView(createTopMediaArea(), new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, getTopMediaAreaHeight()));
-        topChromeContent.addView(createTopNavigationBar(), new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, getTopNavHeight()));
-        topChromeContent.addView(createTopAppStrip(), new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, getTopAppStripHeight()));
+        appendTopChromeRows();
 
         ViewGroup.LayoutParams rawLp = topChromeContainer.getLayoutParams();
         if (rawLp != null && rawLp.height != getTopChromeHeight()) {
@@ -3322,11 +2995,22 @@ public class MainActivity extends Activity {
             topChromeContainer.setLayoutParams(rawLp);
         }
         topChromeContainer.setTranslationY(multiWindowMode ? 0f : -getTopChromeHeight());
-        rebuildDesktopHomeViews();
         updateShortcutAppStatuses();
         requestRunningTaskStatusRefresh();
         applyWindowLayout(false);
         scheduleEmbeddedSlotRefresh();
+    }
+
+    private void appendTopChromeRows() {
+        topChromeContent.addView(createTopMediaArea(), new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, getTopMediaAreaHeight()));
+        View navigation = createTopNavigationBar();
+        View apps = createTopAppStrip();
+        boolean appsFirst = experimental.appsFirst();
+        topChromeContent.addView(navigation, 1, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, getTopNavHeight()));
+        topChromeContent.addView(apps, appsFirst ? 1 : 2, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, getTopAppStripHeight()));
     }
 
     private void addCornerTriggers(FrameLayout root) {
@@ -3434,7 +3118,7 @@ public class MainActivity extends Activity {
     }
 
     private void updateCornerTriggers() {
-        int visibility = multiWindowMode ? View.GONE : View.VISIBLE;
+        int visibility = multiWindowMode || !WorkspaceActivation.isEnabled(this) ? View.GONE : View.VISIBLE;
         updateCornerTriggerBounds();
         if (statusGestureShield != null) {
             statusGestureShield.setVisibility(View.GONE);
@@ -3457,16 +3141,186 @@ public class MainActivity extends Activity {
     }
 
     private void enterOneStepMode(boolean sideFromLeft) {
+        enterOneStepMode(sideFromLeft, null);
+    }
+
+    private void enterOneStepMode(boolean sideFromLeft, WorkspaceLaunch.ForegroundTask foreground) {
+        if (workspaceTaskHandoffPending || !WorkspaceActivation.isEnabled(this)) return;
         sideSlotResumeController.cancel();
         suppressEmbeddedStarts = false;
         mainOnLeft = !sideFromLeft;
         updateTopNavigationControls();
         multiWindowMode = false;
         applyWindowLayout(false);
+        int slot = activeMainSlot;
+        if (foreground != null && foreground.home()
+                && workspaceTaskClient != null && workspaceTaskClient.historySize() >= getEnabledWindowCount()) {
+            finishOneStepEntry(false);
+        } else if (foreground != null && embeddedHosts[slot] instanceof WorkspaceTaskHost host) {
+            adoptWorkspaceForeground(slot, host, foreground);
+        } else if (foreground == null) {
+            finishOneStepEntry(false);
+        } else {
+            cancelGestureEntry();
+        }
+    }
+
+    private void cancelGestureEntry() {
+        Log.i(TAG, "Returning to the previous task after an unsuccessful gesture handoff");
+        setWorkspaceNavigationActive(false);
+        moveTaskToBack(true);
+        setWorkspaceHandoffCover(false);
+    }
+
+    private void setWorkspaceHandoffCover(boolean awaitingTask) {
+        if (rootContainer != null) rootContainer.setAlpha(awaitingTask ? 0f : 1f);
+    }
+
+    private void adoptWorkspaceForeground(int slot, WorkspaceTaskHost host,
+                                          WorkspaceLaunch.ForegroundTask foreground) {
+        LauncherApp previous = windowApps[slot];
+        ComponentName component = foreground.topActivity();
+        LauncherApp source = describeWorkspaceTask(component, foreground.user(), foreground.home());
+        workspaceTaskHandoffPending = true;
+        setWorkspaceNavigationActive(true);
+        windowApps[slot] = source;
+        renderWindows();
+        windowViews[slot].setLiveAppVisible(true);
+        host.adopt(source, foreground, success -> {
+            workspaceTaskHandoffPending = false;
+            if (activityDestroyed) return;
+            if (!success) {
+                windowApps[slot] = previous;
+                renderWindows();
+                windowViews[slot].setLiveAppVisible(false);
+                cancelGestureEntry();
+                return;
+            }
+            finishOneStepEntry(true);
+        });
+    }
+
+    private LauncherApp describeWorkspaceTask(ComponentName component, UserHandle user, boolean home) {
+        if (!home) {
+            LauncherApp sameApp = null;
+            for (LauncherApp app : launcherApps) {
+                if (!app.userHandle.equals(user) || !app.packageName.equals(component.getPackageName())) continue;
+                if (app.componentName.equals(component)) return app;
+                if (sameApp == null) sameApp = app;
+            }
+            if (sameApp != null) return new LauncherApp(sameApp.label, component, sameApp.icon, user);
+        }
+        PackageManager packages = getPackageManager();
+        String label = component.getShortClassName();
+        Drawable icon = packages.getDefaultActivityIcon();
+        try {
+            ActivityInfo info = packages.getActivityInfo(component, 0);
+            label = info.loadLabel(packages).toString();
+            icon = info.loadIcon(packages);
+        } catch (PackageManager.NameNotFoundException ignored) {
+        }
+        return home ? LauncherApp.createHomeEntry(label, component, icon, true)
+                : new LauncherApp(label, component, icon, user);
+    }
+
+    private int workspaceDesktopSlot() {
+        for (int slot = 0; slot < windowCapacity; slot++) {
+            if (isDisplayedMainDesktopSlot(slot)) return slot;
+        }
+        return -1;
+    }
+
+    private int ensureWorkspaceDesktop() {
+        int existing = workspaceDesktopSlot();
+        if (existing >= 0 || workspaceTaskClient == null) return existing;
+        int slot = findEmptySideSlot();
+        if (slot < 0) slot = findEmptyInactiveMainSlot();
+        if (slot < 0 && !hasWindowContent(activeMainSlot)) slot = activeMainSlot;
+        if (slot < 0) return -1;
+        LauncherApp desktop = workspaceDesktopApp();
+        if (desktop == null) return -1;
+        startAppInSlot(slot, desktop, false, false);
+        return slot;
+    }
+
+    private LauncherApp workspaceDesktopApp() {
+        String key = resolveDefaultHomeComponentKey();
+        ComponentName component = key == null ? null : ComponentName.unflattenFromString(key);
+        if (component == null || getPackageName().equals(component.getPackageName())) return null;
+        return describeWorkspaceTask(component, android.os.Process.myUserHandle(), true);
+    }
+
+    private void showWorkspaceHome(WorkspaceTaskHost target) {
+        if (activityDestroyed || !multiWindowMode || exitOneStepPending || workspaceTaskHandoffPending
+                || workspaceBackgroundReturnPending) return;
+        handleOverlayBack();
+        if (windowAnimationController != null) windowAnimationController.finishNow();
+        int focused = target == null ? workspaceInteractiveSlot() : target.layoutSlot();
+        if (focused < 0 || focused >= windowCapacity || (target != null && embeddedHosts[focused] != target)) return;
+        int desktop = workspaceDesktopSlot();
+        if (desktop == focused || embeddedSlotClosing[focused]) return;
+        if (desktop >= 0) {
+            Log.i(TAG, "Workspace Home promoting desktop slot " + desktop + " from main slot " + focused);
+            switchMainSlot(desktop, true);
+            return;
+        }
+        LauncherApp home = workspaceDesktopApp();
+        if (home == null) return;
+        int free = findEmptySideSlot();
+        if (free < 0) free = findEmptyInactiveMainSlot();
+        if (free >= 0) {
+            Log.i(TAG, "Workspace Home attaching desktop in free slot " + free + " from main slot " + focused);
+            stageAppForMainPromotion(free, home);
+        } else if (target != null) {
+            target.replaceWithHome();
+        } else if (!(embeddedHosts[focused] instanceof WorkspaceTaskHost host) || !host.hasTask()) {
+            replaceAppInSlot(focused, home);
+        }
+    }
+
+    private void onWorkspaceNavigationTaskPlaced(WorkspaceTaskClient.NavigationPlacement placement) {
+        if (activityDestroyed || !multiWindowMode || exitOneStepPending) return;
+        handleOverlayBack();
+        if (windowAnimationController != null) windowAnimationController.finishNow();
+        WorkspaceTaskHost source = placement.source();
+        WorkspaceTaskHost target = placement.target();
+        boolean replacedDesktop = false;
+        if (source != null && embeddedHosts[source.layoutSlot()] == source) {
+            int slot = source.layoutSlot();
+            clearPendingMainAppStart(slot);
+            embeddedSyncGenerations[slot]++;
+            windowApps[slot] = null;
+            clearHostedAppRevealState(slot);
+            windowViews[slot].setLiveAppVisible(false);
+        }
+        if (target != null && embeddedHosts[target.layoutSlot()] == target) {
+            int slot = target.layoutSlot();
+            replacedDesktop = !placement.home() && isDisplayedMainDesktopSlot(slot);
+            WorkspaceTaskHistoryEntry task = placement.task();
+            LauncherApp app = describeWorkspaceTask(task.component, task.user, placement.home());
+            clearPendingMainAppStart(slot);
+            embeddedSyncGenerations[slot]++;
+            target.bindNavigationTask(app, task.taskId);
+            windowApps[slot] = app;
+            clearHostedAppRevealState(slot);
+            windowViews[slot].setLiveAppVisible(true);
+        }
+        renderWindows();
+        if (replacedDesktop && !workspaceBackgroundReturnPending) {
+            ensureWorkspaceDesktop();
+        }
+        scheduleWorkspaceTaskPlacement();
+    }
+
+    private void finishOneStepEntry(boolean linearHandoff) {
+        setWorkspaceNavigationActive(true);
         multiWindowMode = true;
+        restoreReturnedWorkspaceTasks();
+        ensureWorkspaceDesktop();
         List<Integer> pendingSlots = new ArrayList<>();
         for (int slot : sideSlotOrder) {
             if (isWindowSlotEnabled(slot) && !isMainPaneSlot(slot)) {
+                if (embeddedHosts[slot] instanceof WorkspaceTaskHost host && host.isRestoringHistory()) continue;
                 pendingSlots.add(slot);
             }
         }
@@ -3476,17 +3330,41 @@ public class MainActivity extends Activity {
         applyStatusBarForCurrentMode();
         setTopChromeVisible(true, true);
         updateCornerTriggers();
-        applyWindowLayoutWithMainSizeRefresh(refreshMainSizeForOneStep);
+        if (linearHandoff) {
+            applyWindowLayout(true, null, true, true);
+        } else {
+            applyWindowLayoutWithMainSizeRefresh(refreshMainSizeForOneStep);
+        }
+        setWorkspaceHandoffCover(false);
+    }
+
+    private void leaveDisabledWorkspace() {
+        if (activityDestroyed) return;
+        pendingWorkspaceSide = WorkspaceLaunch.NO_SIDE;
+        pendingWorkspaceForeground = null;
+        hideInternalSettingsPage();
+        if (multiWindowMode) exitOneStepMode();
+        else if (!exitOneStepPending) moveTaskToBack(true);
     }
 
     private void exitOneStepMode() {
         if (!multiWindowMode || exitOneStepPending) {
             return;
         }
+        int focused = workspaceInteractiveSlot();
+        if (experimental.enabled()) {
+            int live = findVisibleWorkspaceTaskSlot(focused);
+            if (live >= 0) chooseMainSlotForExit(live);
+        }
+        directlyFocusedSlot = -1;
         exitOneStepPending = true;
+        hideLegacyPanel();
         sideSlotResumeController.pause();
         requestPipUndock();
         applyStatusBarForCurrentMode();
+        if (workspaceTaskClient != null) {
+            workspaceTaskClient.setFullscreenExitTarget(embeddedHosts[activeMainSlot]);
+        }
         suspendEmbeddedStartsForFullscreen();
         updateEmbeddedRenderingForMode();
         workspace.postDelayed(this::completeExitOneStepMode,
@@ -3494,31 +3372,119 @@ public class MainActivity extends Activity {
     }
 
     private void completeExitOneStepMode() {
-        exitOneStepPending = false;
         if (!multiWindowMode) {
+            exitOneStepPending = false;
             return;
         }
-        activateEdgeMainPaneForFullscreen();
+        completeWorkspaceTaskExit();
+    }
+
+    private void completeWorkspaceTaskExit() {
+        EmbeddedAppHost focusedHost = embeddedHosts[activeMainSlot];
         cancelPendingEmbeddedStarts();
-        boolean refreshMainSizeForFullscreen = needsMainSizeRefresh(
-                workspace == null ? 0 : workspace.getWidth(),
-                workspace == null ? 0 : workspace.getHeight(),
-                "fullscreen");
         multiWindowMode = false;
         sideSlotResumeController.cancel();
         applyStatusBarForCurrentMode();
         setTopChromeVisible(false, true);
         updateCornerTriggers();
         applyWindowLayout(true, () -> {
-            refreshAllEmbeddedSlotLayouts();
-            if (refreshMainSizeForFullscreen) {
-                refreshMainSizeAfterLayout();
-            }
+            if (activityDestroyed) return;
+            if (workspaceTaskClient == null) finishWorkspaceExit(true);
+            else returnWorkspaceTasks(focusedHost, this::finishWorkspaceExit);
         });
     }
 
+    private void finishWorkspaceExit(boolean success) {
+        exitOneStepPending = false;
+        if (activityDestroyed) return;
+        if (!success) {
+            if (workspaceTaskClient != null) workspaceTaskClient.setFullscreenExitTarget(null);
+            multiWindowMode = true;
+            applyStatusBarForCurrentMode();
+            setTopChromeVisible(true, true);
+            updateCornerTriggers();
+            applyWindowLayout(true);
+            Toast.makeText(this, "窗口暂未归还，请重试", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        resetReturnedWorkspace();
+        moveTaskToBack(true);
+    }
+
+    private List<Integer> workspaceHistoryOrder() {
+        List<Integer> order = new ArrayList<>(sideSlotOrder.size() + 2);
+        order.add(activeMainSlot);
+        order.add(getOtherMainSlot(activeMainSlot));
+        order.addAll(sideSlotOrder);
+        return order;
+    }
+
+    private void returnWorkspaceTasks(EmbeddedAppHost focusedHost, Consumer<Boolean> result) {
+        workspaceTaskClient.returnTasks(focusedHost, workspaceHistoryOrder(), result);
+    }
+
+    private void restoreReturnedWorkspaceTasks() {
+        if (workspaceTaskClient == null) return;
+        List<WorkspaceTaskHistoryEntry> history = workspaceTaskClient.takeHistory();
+        if (history.isEmpty()) return;
+        int capturedTaskId = embeddedHosts[activeMainSlot] instanceof WorkspaceTaskHost mainHost
+                ? mainHost.taskId() : WorkspaceWindowProtocol.NO_TASK;
+        List<Integer> order = workspaceHistoryOrder();
+        List<WorkspaceTaskHistoryEntry> displaced = new ArrayList<>();
+        for (WorkspaceTaskHistoryEntry task : history) {
+            if (task.taskId == capturedTaskId) continue;
+            int slot = task.position >= 0 && task.position < order.size() ? order.get(task.position) : -1;
+            if (slot >= 0 && isWindowSlotEnabled(slot) && !hasWindowContent(slot)) {
+                reattachWorkspaceTask(slot, task);
+            } else {
+                displaced.add(task);
+            }
+        }
+        for (WorkspaceTaskHistoryEntry task : displaced) {
+            int slot = findEmptySideSlot();
+            if (slot < 0) slot = findEmptyInactiveMainSlot();
+            if (slot < 0 && !hasWindowContent(activeMainSlot)) slot = activeMainSlot;
+            if (slot < 0) break;
+            reattachWorkspaceTask(slot, task);
+        }
+        renderWindows();
+    }
+
+    private void reattachWorkspaceTask(int slot, WorkspaceTaskHistoryEntry task) {
+        if (!(embeddedHosts[slot] instanceof WorkspaceTaskHost host)) return;
+        LauncherApp app = describeWorkspaceTask(task.component, task.user, false);
+        if (host.reattach(app, task.taskId)) {
+            windowApps[slot] = app;
+            windowViews[slot].setLiveAppVisible(true);
+            Log.i(TAG, "Restoring workspace task #" + task.taskId + " from position "
+                    + task.position + " to layout slot " + slot);
+        }
+    }
+
+    private void resetReturnedWorkspace() {
+        hideLegacyPanel();
+        pendingBusyAddOrFocusApp = null;
+        mainHandler.removeCallbacks(retryPendingBusyAddOrFocusRunnable);
+        clearPendingMainAppStart(pendingMainAppStartSlot);
+        setWorkspaceNavigationActive(false);
+        multiWindowMode = false;
+        sideSlotResumeController.cancel();
+        for (int slot = 0; slot < windowCapacity; slot++) {
+            if (embeddedHosts[slot] instanceof WorkspaceTaskHost && windowApps[slot] != null) {
+                windowApps[slot] = null;
+                windowViews[slot].setLiveAppVisible(false);
+            }
+        }
+        applyStatusBarForCurrentMode();
+        setTopChromeVisible(false, false);
+        updateCornerTriggers();
+        renderWindows();
+        applyWindowLayout(false);
+        scheduleWorkspaceEntry();
+    }
+
     private void updateEmbeddedRenderingForMode() {
-        for (int slot = 0; slot < MAX_WINDOWS; slot++) {
+        for (int slot = 0; slot < windowCapacity; slot++) {
             EmbeddedAppHost host = embeddedHosts[slot];
             if (host != null) {
                 host.setRenderingEnabled(shouldRenderWindowSlot(slot));
@@ -3623,7 +3589,7 @@ public class MainActivity extends Activity {
         topNavExpandRightControl.setOnClickListener(v -> exitOneStepMode());
 
         TextView title = new TextView(this);
-        title.setText("Van Step");
+        title.setText(R.string.app_name);
         title.setGravity(Gravity.CENTER);
         title.setSingleLine(true);
         title.setEllipsize(TextUtils.TruncateAt.END);
@@ -3632,7 +3598,7 @@ public class MainActivity extends Activity {
         title.setShadowLayer(dp(1), 0, dp(1), 0x26000000);
         setDpTextSize(title, 20);
         FrameLayout.LayoutParams titleLp = new FrameLayout.LayoutParams(
-                dp(172), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
         navRoot.addView(title, titleLp);
 
         topNavRightControls = new LinearLayout(this);
@@ -3713,9 +3679,9 @@ public class MainActivity extends Activity {
             return;
         }
         int slot = activeMainSlot;
-        boolean enabled = !activityDestroyed && slot >= 0 && slot < MAX_WINDOWS
+        boolean enabled = !activityDestroyed && slot >= 0 && slot < windowCapacity
                 && windowApps[slot] != null && windowViews[slot] != null
-                && !isInternalSettingsSlot(slot) && !isDesktopHomeSlot(slot)
+                && !isInternalSettingsSlot(slot)
                 && !embeddedSlotClosing[slot] && embeddedHosts[slot] != null
                 && SystemClock.uptimeMillis() >= mainAppReloadAvailableAtUptime;
         topNavReloadControl.setEnabled(enabled);
@@ -3726,9 +3692,9 @@ public class MainActivity extends Activity {
         int slot = activeMainSlot;
         if (activityDestroyed || suppressEmbeddedStarts || exitOneStepPending
                 || isWindowSwitchInputGated() || isCrossAppRouteUiBusy()
-                || slot < 0 || slot >= MAX_WINDOWS || embeddedSlotClosing[slot]
+                || slot < 0 || slot >= windowCapacity || embeddedSlotClosing[slot]
                 || SystemClock.uptimeMillis() < mainAppReloadAvailableAtUptime
-                || isInternalSettingsSlot(slot) || isDesktopHomeSlot(slot)) {
+                || isInternalSettingsSlot(slot)) {
             return;
         }
         LauncherApp app = windowApps[slot];
@@ -3908,7 +3874,6 @@ public class MainActivity extends Activity {
     }
 
     private List<LauncherApp> getPrioritizedTopAppStripApps() {
-        Set<String> visibleKeys = getVisibleWindowAppInstanceKeys();
         List<String> configuredOrder = new ArrayList<>(topAppStripApps.size());
         Map<String, LauncherApp> appsByKey = new HashMap<>();
         for (LauncherApp app : topAppStripApps) {
@@ -3916,67 +3881,24 @@ public class MainActivity extends Activity {
             configuredOrder.add(key);
             appsByKey.put(key, app);
         }
-        List<String> displayOrder = TopAppListPolicy.prioritizeVisible(
-                configuredOrder, visibleKeys);
-        List<LauncherApp> result = new ArrayList<>(displayOrder.size());
-        for (String key : displayOrder) {
-            LauncherApp app = appsByKey.get(key);
-            if (app != null) {
-                result.add(app);
-            }
-        }
-        return result;
-    }
-
-    private Set<String> getVisibleWindowAppInstanceKeys() {
-        Set<String> visibleKeys = new LinkedHashSet<>();
-        for (LauncherApp app : windowApps) {
-            if (app != null) {
-                visibleKeys.add(app.instanceKey());
-            }
-        }
-        visibleKeys.addAll(settingsStore.loadShelvedTasks().keySet());
-        return visibleKeys;
-    }
-
-    private void updateTopAppStripOrder() {
-        if (topAppStripAdapter == null) {
-            return;
-        }
-        Set<String> visibleKeys = getVisibleWindowAppInstanceKeys();
-        List<String> configuredOrder = new ArrayList<>(topAppStripApps.size());
-        for (LauncherApp app : topAppStripApps) {
-            configuredOrder.add(app.instanceKey());
-        }
-        
         List<String> baseOrder = orderTopAppKeysForStrip(configuredOrder);
-        List<String> visibleOrder = new ArrayList<>();
-        List<String> pinnedOrder = new ArrayList<>();
-        List<String> restOrder = new ArrayList<>();
+        List<LauncherApp> runningOrder = new ArrayList<>();
+        List<LauncherApp> pinnedOrder = new ArrayList<>();
+        List<LauncherApp> restOrder = new ArrayList<>();
         for (String key : baseOrder) {
-            if (visibleKeys.contains(key)) {
-                visibleOrder.add(key);
-            } else if (topAppPinnedInstanceKeys.contains(key)) {
-                pinnedOrder.add(key);
-            } else {
-                restOrder.add(key);
-            }
-        }
-        List<String> desiredOrder = new ArrayList<>(visibleOrder);
-        desiredOrder.addAll(pinnedOrder);
-        desiredOrder.addAll(restOrder);
-        Map<String, LauncherApp> appsByKey = new HashMap<>();
-        for (LauncherApp app : topAppStripApps) {
-            appsByKey.put(app.instanceKey(), app);
-        }
-        List<LauncherApp> orderedApps = new ArrayList<>(desiredOrder.size());
-        for (String key : desiredOrder) {
             LauncherApp app = appsByKey.get(key);
-            if (app != null) {
-                orderedApps.add(app);
+            if (app == null) continue;
+            if (isShortcutRunning(app)) {
+                runningOrder.add(app);
+            } else if (topAppPinnedInstanceKeys.contains(key)) {
+                pinnedOrder.add(app);
+            } else {
+                restOrder.add(app);
             }
         }
-        topAppStripAdapter.submitApps(orderedApps);
+        runningOrder.addAll(pinnedOrder);
+        runningOrder.addAll(restOrder);
+        return runningOrder;
     }
 
     private HorizontalScrollView createImageDragShareTargetStrip() {
@@ -4312,33 +4234,23 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void showImageDragShareTargets(String mimeType) {
-        if (topAppStripRoot == null || topAppStripScrollView == null
+    private void showImageDragShareTargets(String mimeType, String nativeMimeType) {
+        if (activityDestroyed || topAppStripRoot == null || topAppStripScrollView == null
                 || imageDragShareTargetScrollView == null) {
             return;
         }
+        cancelDragShareTargetQuery();
+        int generation = ++imageDragShareAnimationGeneration;
         String resolvedMime = TextUtils.isEmpty(mimeType) ? "image/*" : mimeType;
         Set<String> pinnedShareKeys = settingsStore.loadShareTargetPinnedKeys();
-        for (int index = 0; index < imageDragShareEntries.size(); index++) {
-            ImageDragShareEntry entry = imageDragShareEntries.get(index);
-            boolean enabled = resolveImageDragShareActivity(
-                    entry.target, resolvedMime) != null
-                    && (!entry.target.usesAppInstance()
-                    || entry.app != null);
-            imageDragShareTargetEnabled[index] = enabled;
-            View targetView = imageDragShareTargetViews[index];
-            if (targetView != null) {
-                targetView.setVisibility(enabled ? View.VISIBLE : View.GONE);
-                if (targetView instanceof AppShortcutView) {
-                    ((AppShortcutView) targetView).setPinned(
-                            pinnedShareKeys.contains(shareTargetEntryKey(entry)));
-                }
-            }
-        }
+        List<String> savedOrder = settingsStore.loadShareTargetOrder();
+        List<ImageDragShareEntry> entries = imageDragShareEntries;
         setHoveredImageDragShareTarget(-1);
+        setHoveredNativeShareTarget(-1);
+        bindSpecialShareTargets(entries, new boolean[entries.size()], pinnedShareKeys);
+        bindNativeShareTargets(Collections.emptyList(), savedOrder, pinnedShareKeys);
 
         int stripHeight = getTopAppStripHeight();
-        ++imageDragShareAnimationGeneration;
         imageDragShareTargetsVisible = true;
         imageDragShareTargetScrollView.animate().cancel();
         topAppStripScrollView.animate().cancel();
@@ -4355,9 +4267,58 @@ public class MainActivity extends Activity {
                 .setDuration(IMAGE_DRAG_SHARE_ANIMATION_MS)
                 .setInterpolator(new AccelerateDecelerateInterpolator())
                 .start();
+
+        dragShareTargetQuery = dragShareTargetExecutor.submit(() -> {
+            boolean[] available = new boolean[entries.size()];
+            for (int index = 0; index < entries.size(); index++) {
+                if (Thread.currentThread().isInterrupted()) return;
+                ImageDragShareEntry entry = entries.get(index);
+                available[index] = (!entry.target.usesAppInstance() || entry.app != null)
+                        && resolveImageDragShareActivity(entry.target, resolvedMime) != null;
+            }
+            mainHandler.post(() -> {
+                if (isCurrentDragShareTargetQuery(generation) && imageDragShareEntries == entries) {
+                    bindSpecialShareTargets(entries, available, pinnedShareKeys);
+                }
+            });
+            List<NativeShareTarget> discovered = TextUtils.isEmpty(nativeMimeType)
+                    ? Collections.emptyList() : queryNativeShareTargets(nativeMimeType);
+            mainHandler.post(() -> {
+                if (!isCurrentDragShareTargetQuery(generation)) return;
+                dragShareTargetQuery = null;
+                bindNativeShareTargets(discovered, savedOrder, pinnedShareKeys);
+            });
+        });
+    }
+
+    private boolean isCurrentDragShareTargetQuery(int generation) {
+        return !activityDestroyed && imageDragShareTargetsVisible
+                && generation == imageDragShareAnimationGeneration;
+    }
+
+    private void bindSpecialShareTargets(List<ImageDragShareEntry> entries, boolean[] available,
+            Set<String> pinnedShareKeys) {
+        imageDragShareTargetEnabled = available;
+        for (int index = 0; index < entries.size(); index++) {
+            View targetView = imageDragShareTargetViews[index];
+            if (targetView == null) continue;
+            targetView.setVisibility(available[index] ? View.VISIBLE : View.GONE);
+            targetView.setAlpha(available[index] ? 1f : 0.28f);
+            if (targetView instanceof AppShortcutView shortcut) {
+                shortcut.setPinned(pinnedShareKeys.contains(shareTargetEntryKey(entries.get(index))));
+            }
+        }
+    }
+
+    private void cancelDragShareTargetQuery() {
+        if (dragShareTargetQuery != null) {
+            dragShareTargetQuery.cancel(true);
+            dragShareTargetQuery = null;
+        }
     }
 
     private void hideImageDragShareTargets() {
+        cancelDragShareTargetQuery();
         if (topAppStripScrollView == null || imageDragShareTargetScrollView == null) {
             return;
         }
@@ -4415,18 +4376,27 @@ public class MainActivity extends Activity {
         hyperDragDropHost = new HyperDragDropBridge.Host() {
             @Override
             public boolean isWorkspacePoint(float x, float y) {
-                return VirtualDisplayRegionRegistry.regionAt(x, y) != null;
+                if (!canStartHyperDragDropSession()) return false;
+                for (EmbeddedAppHost host : embeddedHosts) {
+                    if (host instanceof WorkspaceTaskHost task && task.containsScreenPoint(x, y)) return true;
+                }
+                return false;
             }
 
             @Override
-            public void onHyperDragStarted(String mimeType, boolean image,
+            public boolean onHyperDragStarted(String mimeType, boolean image,
                     boolean textDirectToSlot) {
-                startHyperDragDropSession(mimeType, image, textDirectToSlot);
+                return startHyperDragDropSession(mimeType, image, textDirectToSlot);
             }
 
             @Override
             public void onHyperDragMoved(float x, float y) {
                 updateHyperDragDropHover(x, y);
+            }
+
+            @Override
+            public int shareControlsBottomOnScreen() {
+                return imageDragShareControlsBottomOnScreen();
             }
 
             @Override
@@ -4445,11 +4415,16 @@ public class MainActivity extends Activity {
         HyperDragDropBridge.register(hyperDragDropHost);
     }
 
-    private void startHyperDragDropSession(String mimeType, boolean image,
+    private boolean canStartHyperDragDropSession() {
+        return !activityDestroyed && multiWindowMode && !exitOneStepPending
+                && !workspaceBackgroundReturnPending && !nativeContentDragActive
+                && topAppStripRoot != null && topAppStripScrollView != null
+                && imageDragShareTargetScrollView != null;
+    }
+
+    private boolean startHyperDragDropSession(String mimeType, boolean image,
             boolean textDirectToSlot) {
-        if (activityDestroyed || imageDragShareTargetScrollView == null) {
-            return;
-        }
+        if (!canStartHyperDragDropSession()) return false;
         hyperDragDropSessionActive = true;
         hyperDragDropImage = image;
         hyperDragTextDirectToSlot = textDirectToSlot;
@@ -4457,8 +4432,8 @@ public class MainActivity extends Activity {
                 ? (TextUtils.isEmpty(mimeType) ? "image/png" : mimeType)
                 : "text/plain";
         applyHyperDragBuiltInTargets(image);
-        showImageDragShareTargets(hyperDragDropMime);
-        fillNativeShareTargetPool(hyperDragDropMime);
+        showImageDragShareTargets(hyperDragDropMime, hyperDragDropMime);
+        return true;
     }
 
     private void applyHyperDragBuiltInTargets(boolean image) {
@@ -4499,13 +4474,10 @@ public class MainActivity extends Activity {
             return;
         }
         setHoveredHyperDragBuiltIn(-1);
-        int special = findImageDragShareTarget(rawX, rawY);
-        setHoveredImageDragShareTarget(special);
-        int nativeIndex = special >= 0 ? -1 : findNativeShareTargetIndex(rawX, rawY);
-        setHoveredNativeShareTarget(nativeIndex);
+        boolean hoveringShare = updateShareTargetHover(rawX, rawY);
         
         
-        int slot = special >= 0 || nativeIndex >= 0
+        int slot = hoveringShare
                 || (!hyperDragDropImage && !hyperDragTextDirectToSlot)
                 ? -1 : findSlotForNativeContentDrop(rawX, rawY);
         setHyperDragDropHoveredSlot(slot);
@@ -4561,13 +4533,13 @@ public class MainActivity extends Activity {
             return;
         }
         OneStepWindowView previous = hoveredHyperDragDropSlot >= 0
-                && hoveredHyperDragDropSlot < MAX_WINDOWS
+                && hoveredHyperDragDropSlot < windowCapacity
                 ? windowViews[hoveredHyperDragDropSlot] : null;
         if (previous != null) {
             previous.setDropHovered(false);
         }
         hoveredHyperDragDropSlot = slot;
-        OneStepWindowView target = slot >= 0 && slot < MAX_WINDOWS
+        OneStepWindowView target = slot >= 0 && slot < windowCapacity
                 ? windowViews[slot] : null;
         if (target != null) {
             target.setDropHovered(true);
@@ -4594,7 +4566,7 @@ public class MainActivity extends Activity {
     private HyperDragDropBridge.Outcome dispatchHyperDragDrop(float rawX, float rawY,
             String text, Uri stagedImageUri, File stagedImageFile, String imageMime,
             boolean textDirectToSlot) {
-        if (activityDestroyed) {
+        if (!hyperDragDropSessionActive || !canStartHyperDragDropSession()) {
             return HyperDragDropBridge.Outcome.NONE;
         }
         int builtin = findHyperDragBuiltInTarget(rawX, rawY);
@@ -4861,6 +4833,23 @@ public class MainActivity extends Activity {
         }
     }
 
+    private int imageDragShareControlsBottomOnScreen() {
+        if (!imageDragShareTargetsVisible || topAppStripRoot == null || !topAppStripRoot.isShown()) {
+            return 0;
+        }
+        topAppStripRoot.getLocationOnScreen(imageDragShareLocation);
+        int bottom = imageDragShareLocation[1] + topAppStripRoot.getHeight();
+        TextView capsule = imageDragShareCapsuleView;
+        if (capsule != null && capsule.isShown()
+                && capsule.getLayoutParams() instanceof FrameLayout.LayoutParams position) {
+            // Use the new layout params even if the hover label has not been laid out yet.
+            rootContainer.getLocationOnScreen(imageDragShareLocation);
+            int capsuleBottom = imageDragShareLocation[1] + position.topMargin + capsule.getMeasuredHeight();
+            bottom = Math.max(bottom, capsuleBottom);
+        }
+        return bottom;
+    }
+
     private void wireLegacyUiBridge() {
         SidebarController.setHost(new SidebarController.Host() {
             @Override public Context getHostContext() {
@@ -4941,7 +4930,7 @@ public class MainActivity extends Activity {
 
     private void restoreReleasedEmbeddedApps() {
         boolean anyReleased = false;
-        for (int slot = 0; slot < MAX_WINDOWS; slot++) {
+        for (int slot = 0; slot < windowCapacity; slot++) {
             if (releasedToForegroundApps[slot] != null) {
                 anyReleased = true;
                 break;
@@ -4950,7 +4939,7 @@ public class MainActivity extends Activity {
         if (!anyReleased) {
             return;
         }
-        for (int slot = 0; slot < MAX_WINDOWS; slot++) {
+        for (int slot = 0; slot < windowCapacity; slot++) {
             LauncherApp app = releasedToForegroundApps[slot];
             if (app == null || windowApps[slot] != null) {
                 if (app != null) {
@@ -4982,7 +4971,7 @@ public class MainActivity extends Activity {
     }
 
     private void dropReleasedMemoryIfTaskRemoved(int taskId, String packageName) {
-        for (int slot = 0; slot < MAX_WINDOWS; slot++) {
+        for (int slot = 0; slot < windowCapacity; slot++) {
             LauncherApp app = releasedToForegroundApps[slot];
             if (app == null) {
                 continue;
@@ -5000,12 +4989,17 @@ public class MainActivity extends Activity {
     }
 
     private int findSlotHostingPackage(String packageName) {
+        return findSlotHostingPackage(packageName, null);
+    }
+
+    private int findSlotHostingPackage(String packageName, UserHandle user) {
         if (TextUtils.isEmpty(packageName)) {
             return -1;
         }
-        for (int slot = 0; slot < MAX_WINDOWS; slot++) {
+        for (int slot = 0; slot < windowCapacity; slot++) {
             LauncherApp app = windowApps[slot];
             if (app != null && !app.isHomeEntry()
+                    && (user == null || user.equals(app.userHandle))
                     && TextUtils.equals(app.packageName, packageName)) {
                 return slot;
             }
@@ -5028,7 +5022,14 @@ public class MainActivity extends Activity {
     }
 
     private void showLegacyRegionContent(ContentView.ContentType contentType) {
-        if (contentType == null || contentType == ContentView.ContentType.NONE) {
+        if (activityDestroyed || contentType == null || contentType == ContentView.ContentType.NONE) {
+            return;
+        }
+        if (dispatchingLegacyPanelTouch) {
+            Dialog dialog = legacyRegionDialog;
+            mainHandler.post(() -> {
+                if (legacyRegionDialog == dialog) showLegacyRegionContent(contentType);
+            });
             return;
         }
         if (activeRegionContentType == contentType) {
@@ -5048,6 +5049,7 @@ public class MainActivity extends Activity {
             }
             legacyContentView.bringToFront();
             legacyContentView.show(contentType, true);
+            Log.d(TAG, "Workspace tools selected: " + contentType);
         }
     }
 
@@ -5076,18 +5078,27 @@ public class MainActivity extends Activity {
             return;
         }
         if (legacyRegionDialog == null) {
-            if (legacyPanel == null) {
-                buildLegacyPanel();
-            }
+            buildLegacyPanel();
             
             
-            legacyRegionDialog = new Dialog(this);
+            legacyRegionDialog = new Dialog(this) {
+                @Override public boolean dispatchTouchEvent(MotionEvent event) {
+                    if (legacyRegionDialog != this || !isShowing()) return true;
+                    boolean wasDispatching = dispatchingLegacyPanelTouch;
+                    dispatchingLegacyPanelTouch = true;
+                    try {
+                        return handleRecentMediaDragTouch(event) || super.dispatchTouchEvent(event);
+                    } finally {
+                        dispatchingLegacyPanelTouch = wasDispatching;
+                    }
+                }
+            };
             legacyRegionDialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
             legacyRegionDialog.setCancelable(true);
             
             
             legacyRegionDialog.setCanceledOnTouchOutside(false);
-            legacyRegionDialog.setOnCancelListener(dialog -> resetRegionOverlayState());
+            legacyRegionDialog.setOnDismissListener(dialog -> closeLegacyPanel((Dialog) dialog, false));
             Window window = legacyRegionDialog.getWindow();
             if (window != null) {
                 window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
@@ -5098,11 +5109,14 @@ public class MainActivity extends Activity {
                         | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL);
                 window.setGravity(Gravity.BOTTOM);
                 WindowManager.LayoutParams attrs = window.getAttributes();
+                // The system-server layer controller matches the WindowManager title.
+                attrs.setTitle(WorkspaceWindowProtocol.TOOLS_WINDOW_TITLE);
                 attrs.width = ViewGroup.LayoutParams.MATCH_PARENT;
                 attrs.height = ViewGroup.LayoutParams.MATCH_PARENT;
                 window.setAttributes(attrs);
+                Dialog dialog = legacyRegionDialog;
                 window.getDecorView().setOnTouchListener((v, event) -> {
-                    if (event.getActionMasked() == MotionEvent.ACTION_OUTSIDE) {
+                    if (legacyRegionDialog == dialog && event.getActionMasked() == MotionEvent.ACTION_OUTSIDE) {
                         
                         
                         ContentView.ContentType tapped = topPanelController == null
@@ -5150,14 +5164,23 @@ public class MainActivity extends Activity {
     }
 
     private void hideLegacyPanel() {
-        if (!legacyPanelShown || legacyRegionDialog == null || !legacyRegionDialog.isShowing()) {
-            return;
+        Dialog dialog = legacyRegionDialog;
+        if (dialog == null) return;
+        if (dispatchingLegacyPanelTouch) {
+            // Removing Decor while it dispatches can re-enter ViewGroup's touch-target cleanup.
+            mainHandler.post(() -> closeLegacyPanel(dialog, true));
+        } else {
+            closeLegacyPanel(dialog, true);
         }
-        legacyRegionDialog.cancel();
     }
 
-    private void resetRegionOverlayState() {
+    private void closeLegacyPanel(Dialog dialog, boolean dismissWindow) {
+        if (legacyRegionDialog != dialog) return;
+        legacyRegionDialog = null;
         legacyPanelShown = false;
+        if (dismissWindow) dialog.dismiss();
+        toolsTouchPointerId = -1;
+        if (recentMediaDrag != null) finishNativeContentDrag();
         activeRegionContentType = ContentView.ContentType.NONE;
         if (topPanelController != null) {
             topPanelController.setActiveTopRegion(null);
@@ -5166,6 +5189,9 @@ public class MainActivity extends Activity {
                 && legacyContentView.getCurrentContent() != ContentView.ContentType.NONE) {
             legacyContentView.dismiss(legacyContentView.getCurrentContent(), false);
         }
+        legacyContentView = null;
+        legacyRegionCard = null;
+        legacyPanel = null;
     }
 
     private void buildLegacyPanel() {
@@ -5195,18 +5221,16 @@ public class MainActivity extends Activity {
             }
             return false;
         });
-        legacyPanel.setOnClickListener(v ->
-                handleLegacyPanelBlankTap(legacyPanelDownRawX, legacyPanelDownRawY));
+        legacyPanel.setOnClickListener(v -> {
+            if (legacyPanel == v) handleLegacyPanelBlankTap(legacyPanelDownRawX, legacyPanelDownRawY);
+        });
         
         
         legacyPanel.setOnDragListener((v, event) -> {
-            if (event.getAction() == DragEvent.ACTION_DRAG_STARTED
+            if (legacyPanel == v && event.getAction() == DragEvent.ACTION_DRAG_STARTED
                     && isNativeMediaDrag(event)) {
-                legacyPanel.post(() -> {
-                    if (!activityDestroyed) {
-                        hideLegacyPanel();
-                    }
-                });
+                Dialog dialog = legacyRegionDialog;
+                if (dialog != null) mainHandler.post(() -> closeLegacyPanel(dialog, true));
             }
             return false;
         });
@@ -5214,7 +5238,7 @@ public class MainActivity extends Activity {
 
     private void handleLegacyAppDrop(int slot, String componentFlat) {
         if (componentFlat == null || componentFlat.isEmpty()
-                || slot < 0 || slot >= MAX_WINDOWS || activityDestroyed) {
+                || slot < 0 || slot >= windowCapacity || activityDestroyed) {
             return;
         }
         LauncherApp app = findLauncherAppByFlatComponent(componentFlat);
@@ -5348,97 +5372,193 @@ public class MainActivity extends Activity {
         }
     }
 
+    public boolean beginRecentMediaDrag(View source, Uri uri, String mimeType) {
+        if (!legacyPanelShown || toolsTouchPointerId < 0
+                || activeRegionContentType != ContentView.ContentType.PHOTO
+                || !canStartHyperDragDropSession() || hyperDragDropSessionActive
+                || workspaceTaskClient == null || !workspaceTaskClient.isConnected()
+                || uri == null || !"content".equals(uri.getScheme())) {
+            return false;
+        }
+        // Keep the tools window attached so it owns the pointer until release.
+        // A global Android drop instead goes directly to the task under the pointer.
+        View.DragShadowBuilder builder = new View.DragShadowBuilder(source);
+        Point size = new Point();
+        Point anchor = new Point();
+        builder.onProvideShadowMetrics(size, anchor);
+        View shadow = new View(this) {
+            @Override protected void onDraw(Canvas canvas) {
+                builder.onDrawShadow(canvas);
+            }
+        };
+        shadow.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        legacyPanel.addView(shadow, new FrameLayout.LayoutParams(size.x, size.y));
+        int[] location = new int[2];
+        source.getLocationOnScreen(location);
+        int x = location[0] + source.getWidth() / 2;
+        int y = location[1] + source.getHeight() / 2;
+        legacyPanel.getLocationOnScreen(location);
+        recentMediaDrag = new RecentMediaDrag(uri, TextUtils.isEmpty(mimeType) ? "*/*" : mimeType,
+                shadow, location[0] + anchor.x, location[1] + anchor.y);
+        positionRecentMediaShadow(recentMediaDrag, x, y);
+        source.setPressed(false);
+        legacyRegionCard.animate().cancel();
+        legacyRegionCard.setAlpha(0f);
+        nativeContentDragActive = true;
+        showImageDragShareTargets(recentMediaDrag.mimeType(), recentMediaDrag.mimeType());
+        Log.i(TAG, "Started workspace recent media drag: mime=" + recentMediaDrag.mimeType());
+        return true;
+    }
+
+    private record RecentMediaDrag(Uri uri, String mimeType, View shadow, int offsetX, int offsetY) {}
+
+    private static void positionRecentMediaShadow(RecentMediaDrag drag, float x, float y) {
+        drag.shadow().setTranslationX(x - drag.offsetX());
+        drag.shadow().setTranslationY(y - drag.offsetY());
+    }
+
+    private boolean handleRecentMediaDragTouch(MotionEvent event) {
+        int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
+            toolsTouchPointerId = event.getPointerId(0);
+        }
+        RecentMediaDrag drag = recentMediaDrag;
+        if (drag == null && action != MotionEvent.ACTION_UP && action != MotionEvent.ACTION_CANCEL
+                && action != MotionEvent.ACTION_POINTER_UP) return false;
+        int pointer = event.findPointerIndex(toolsTouchPointerId);
+        boolean released = (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP)
+                && pointer >= 0 && event.getActionIndex() == pointer;
+        if (released || action == MotionEvent.ACTION_CANCEL) toolsTouchPointerId = -1;
+        if (drag == null) return false;
+        if (action == MotionEvent.ACTION_CANCEL || pointer < 0) {
+            finishNativeContentDrag();
+        } else if (released) {
+            try {
+                deliverWorkspaceContentDrop(event.getRawX(pointer), event.getRawY(pointer),
+                        drag.uri(), null, drag.mimeType(), null);
+            } finally {
+                finishNativeContentDrag();
+            }
+        } else if (action == MotionEvent.ACTION_MOVE) {
+            float x = event.getRawX(pointer);
+            float y = event.getRawY(pointer);
+            positionRecentMediaShadow(drag, x, y);
+            updateContentDropHover(x, y);
+        }
+        return true;
+    }
+
     private boolean handleNativeContentDrag(View view, DragEvent event) {
+        if (recentMediaDrag != null) return false;
         switch (event.getAction()) {
             case DragEvent.ACTION_DRAG_STARTED:
-                if (!isNativeMediaDrag(event)) {
-                    return false;
+                if (activityDestroyed || hyperDragDropSessionActive || !isNativeMediaDrag(event)) return false;
+                if (!nativeContentDragActive) {
+                    nativeContentDragActive = true;
+                    String shareMime = null;
+                    try {
+                        shareMime = MimeUtils.getCommonMimeType(event);
+                    } catch (RuntimeException failure) {
+                        Log.w(TAG, "Cannot determine the native share MIME type", failure);
+                    }
+                    showImageDragShareTargets(nativeDragMimeType(event), shareMime);
+                    if (multiWindowMode && workspaceTaskClient != null && workspaceTaskClient.isConnected()) {
+                        showNativeDropWindow();
+                    }
                 }
-                nativeContentDragActive = true;
-                hoveredContentDropIcon = null;
-                showImageDragShareTargets(nativeDragMimeType(event));
-                populateNativeShareTargets(event);
                 return true;
             case DragEvent.ACTION_DRAG_LOCATION: {
-                if (!nativeContentDragActive) {
-                    return false;
-                }
-                float rawX = nativeDragScreenX(view, event);
-                float rawY = nativeDragScreenY(view, event);
-                int specialTarget = findImageDragShareTarget(rawX, rawY);
-                setHoveredImageDragShareTarget(specialTarget);
-                int nativeTarget = specialTarget >= 0
-                        ? -1 : findNativeShareTargetIndex(rawX, rawY);
-                setHoveredNativeShareTarget(nativeTarget);
-                
-                setContentDropHoverIcon(specialTarget >= 0 || nativeTarget >= 0
-                        ? null : findContentDropIconUnder(rawX, rawY));
-                
-                setHoveredNativeDropSlot(specialTarget >= 0 || nativeTarget >= 0
-                        ? -1 : findSlotForNativeContentDrop(rawX, rawY));
+                if (!nativeContentDragActive) return false;
+                updateContentDropHover(nativeDragScreenX(view, event), nativeDragScreenY(view, event));
                 return true;
             }
-            case DragEvent.ACTION_DROP: {
-                boolean handled;
-                if (nativeContentDragActive && hoveredContentDropIcon != null
-                        && hoveredContentDropIcon.getTag() instanceof LauncherApp) {
-                    deliverDraggedContentToApp(
-                            (LauncherApp) hoveredContentDropIcon.getTag(), event);
-                    handled = true;
-                } else if (nativeContentDragActive && hoveredNativeShareTargetIndex >= 0
-                        && hoveredNativeShareTargetIndex < imageDragNativeTargets.size()) {
-                    
-                    NativeShareTarget hoveredTarget =
-                            imageDragNativeTargets.get(hoveredNativeShareTargetIndex);
-                    setHoveredNativeShareTarget(-1);
-                    handled = deliverDraggedContentToNativeTarget(hoveredTarget, event);
-                } else {
-                    handled = nativeContentDragActive && deliverNativeContentDrop(view, event);
-                }
-                setHoveredNativeDropSlot(-1);
-                setContentDropHoverIcon(null);
-                nativeContentDragActive = false;
-                hideImageDragShareTargets();
-                return handled;
-            }
+            case DragEvent.ACTION_DROP:
+                return nativeContentDragActive && deliverNativeContentDrop(view, event);
             case DragEvent.ACTION_DRAG_ENDED:
-                if (nativeContentDragActive) {
-                    nativeContentDragActive = false;
-                    hideImageDragShareTargets();
-                }
-                setHoveredNativeDropSlot(-1);
-                setContentDropHoverIcon(null);
-                setHoveredNativeShareTarget(-1);
+                if (nativeContentDragActive) finishNativeContentDrag();
                 return false;
             default:
                 return nativeContentDragActive;
         }
     }
 
-    private void populateNativeShareTargets(DragEvent event) {
-        String mimeType;
-        try {
-            mimeType = MimeUtils.getCommonMimeType(event);
-        } catch (RuntimeException e) {
-            Log.w(TAG, "Discover native share targets failed", e);
-            mimeType = null;
-        }
-        fillNativeShareTargetPool(mimeType);
+    private void updateContentDropHover(float rawX, float rawY) {
+        boolean hoveringShare = updateShareTargetHover(rawX, rawY);
+        setContentDropHoverIcon(hoveringShare ? null : findContentDropIconUnder(rawX, rawY));
+        setHoveredNativeDropSlot(hoveringShare ? -1 : findSlotForNativeContentDrop(rawX, rawY));
     }
 
-    private void fillNativeShareTargetPool(String mimeType) {
-        List<NativeShareTarget> discovered;
-        try {
-            discovered = TextUtils.isEmpty(mimeType)
-                    ? Collections.<NativeShareTarget>emptyList()
-                    : queryNativeShareTargets(mimeType);
-        } catch (RuntimeException e) {
-            Log.w(TAG, "Discover native share targets failed", e);
-            discovered = Collections.emptyList();
+    private boolean updateShareTargetHover(float rawX, float rawY) {
+        int special = findImageDragShareTarget(rawX, rawY);
+        if (special >= 0) {
+            setHoveredNativeShareTarget(-1);
+            setHoveredImageDragShareTarget(special);
+            return true;
         }
-        
-        List<String> savedOrder = settingsStore.loadShareTargetOrder();
-        Set<String> pinnedKeys = settingsStore.loadShareTargetPinnedKeys();
+        setHoveredImageDragShareTarget(-1);
+        int nativeTarget = findNativeShareTargetIndex(rawX, rawY);
+        setHoveredNativeShareTarget(nativeTarget);
+        return nativeTarget >= 0;
+    }
+
+    private void showNativeDropWindow() {
+        Dialog receiver = new Dialog(this);
+        receiver.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        receiver.setCancelable(false);
+        Window window = receiver.getWindow();
+        if (window == null) return;
+        window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+        window.addFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE);
+        window.setDecorFitsSystemWindows(false);
+        WindowManager.LayoutParams params = window.getAttributes();
+        params.setTitle(WorkspaceWindowProtocol.DROP_WINDOW_TITLE);
+        params.width = ViewGroup.LayoutParams.MATCH_PARENT;
+        params.height = ViewGroup.LayoutParams.MATCH_PARENT;
+        params.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
+        params.setFitInsetsTypes(0);
+        window.setAttributes(params);
+        FrameLayout target = new FrameLayout(this);
+        target.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        target.setOnDragListener(this::handleNativeContentDrag);
+        receiver.setContentView(target);
+        try {
+            receiver.show();
+            nativeDropWindow = receiver;
+            nativeDropSurface = target;
+            Log.d(TAG, "Opened native workspace drag receiver");
+        } catch (WindowManager.BadTokenException failure) {
+            Log.w(TAG, "Cannot open workspace drag receiver", failure);
+        }
+    }
+
+    private void finishNativeContentDrag() {
+        if (!nativeContentDragActive) return;
+        nativeContentDragActive = false;
+        RecentMediaDrag mediaDrag = recentMediaDrag;
+        recentMediaDrag = null;
+        if (mediaDrag != null) {
+            legacyPanel.removeView(mediaDrag.shadow());
+            hideLegacyPanel();
+        }
+        setHoveredNativeDropSlot(-1);
+        setContentDropHoverIcon(null);
+        setHoveredNativeShareTarget(-1);
+        hideImageDragShareTargets();
+        Dialog receiver = nativeDropWindow;
+        nativeDropWindow = null;
+        nativeDropSurface = null;
+        if (receiver != null) {
+            if (nativeDropSlotHighlight != null && nativeDropSlotHighlight.getParent() != workspace) {
+                nativeDropSlotHighlight = null;
+            }
+            // Let ViewRoot finish dispatching DRAG_ENDED before removing its input channel.
+            mainHandler.post(receiver::dismiss);
+        }
+    }
+
+    private void bindNativeShareTargets(List<NativeShareTarget> discovered,
+            List<String> savedOrder, Set<String> pinnedKeys) {
         Map<String, NativeShareTarget> byKey = new LinkedHashMap<>();
         for (NativeShareTarget target : discovered) {
             byKey.putIfAbsent("native:" + target.packageName, target);
@@ -5473,7 +5593,6 @@ public class MainActivity extends Activity {
         ordered.addAll(orderedList);
 
         imageDragNativeTargets.clear();
-        Set<String> pinnedShareKeys = settingsStore.loadShareTargetPinnedKeys();
         int viewIndex = 0;
         for (NativeShareTarget target : ordered) {
             if (viewIndex >= imageDragNativeTargetViews.size()) {
@@ -5482,7 +5601,7 @@ public class MainActivity extends Activity {
             AppShortcutView targetView = imageDragNativeTargetViews.get(viewIndex);
             CharSequence label = target.label;
             targetView.bindIcon(target.icon, label == null ? "" : label.toString());
-            targetView.setPinned(pinnedShareKeys.contains("native:" + target.packageName));
+            targetView.setPinned(pinnedKeys.contains("native:" + target.packageName));
             targetView.setVisibility(View.VISIBLE);
             imageDragNativeTargets.add(target);
             viewIndex++;
@@ -5502,6 +5621,7 @@ public class MainActivity extends Activity {
             List<NativeShareTarget> targets = new ArrayList<>();
             Set<String> seenPackages = new HashSet<>();
             for (ResolveInfo info : infos) {
+                if (Thread.currentThread().isInterrupted()) break;
                 if (info == null || info.activityInfo == null) {
                     continue;
                 }
@@ -5527,48 +5647,13 @@ public class MainActivity extends Activity {
         }
     }
 
-    private boolean deliverDraggedContentToNativeTarget(
-            NativeShareTarget target, DragEvent event) {
-        ClipData clip = event.getClipData();
-        ClipData.Item item = clip != null && clip.getItemCount() > 0
-                ? clip.getItemAt(0) : null;
-        if (target == null || item == null) {
-            return false;
-        }
-        try {
-            Uri uri = item.getUri();
-            Intent share = new Intent(Intent.ACTION_SEND)
-                    .addCategory(Intent.CATEGORY_DEFAULT)
-                    .setComponent(target.component)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            if (uri != null && "content".equals(uri.getScheme())) {
-                share.setType(nativeDragMimeType(event))
-                        .putExtra(Intent.EXTRA_STREAM, uri)
-                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                share.setClipData(ClipData.newUri(
-                        getContentResolver(), "OneStep media", uri));
-                try {
-                    grantUriPermission(target.packageName, uri,
-                            Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                } catch (RuntimeException ignored) {
-                }
-            } else if (!TextUtils.isEmpty(item.getText())) {
-                share.setType("text/plain")
-                        .putExtra(Intent.EXTRA_TEXT, item.getText().toString());
-            } else {
-                return false;
-            }
-            
-            return launchNativeShareInContainer(target, share);
-        } catch (RuntimeException e) {
-            Log.w(TAG, "Native share failed for " + target.packageName, e);
-            return false;
-        }
-    }
-
     private boolean launchNativeShareInContainer(NativeShareTarget target, Intent share) {
         if (share == null || share.getComponent() == null || activityDestroyed) {
             return false;
+        }
+        if (multiWindowMode && workspaceTaskClient != null) {
+            return launchWorkspaceShare(new LauncherApp(target.label.toString(),
+                    target.component, target.icon), share);
         }
         int hostedSlot = findSlotHostingPackage(target.packageName);
         if (hostedSlot >= 0
@@ -5605,14 +5690,30 @@ public class MainActivity extends Activity {
         }
     }
 
+    private boolean launchWorkspaceShare(LauncherApp target, Intent share) {
+        if (!workspaceTaskClient.isConnected() || !target.isCurrentUser()
+                || exitOneStepPending || workspaceBackgroundReturnPending) return false;
+        int slot = findSlot(target);
+        if (slot < 0) slot = findSlotHostingPackage(target.packageName);
+        if (slot >= 0 && windowApps[slot].isCurrentUser()) {
+            if (embeddedSlotClosing[slot] || !(embeddedHosts[slot] instanceof WorkspaceTaskHost host)
+                    || !host.launchShare(share)) return false;
+            if (slot != activeMainSlot) switchMainSlot(slot, true);
+            return true;
+        }
+        routedLaunchIntents.put(target.instanceKey(), share);
+        addOrFocusApp(target);
+        return true;
+    }
+
     private int findNativeShareTargetIndex(float rawX, float rawY) {
-        if (imageDragNativeTargetViews.isEmpty() || !imageDragShareTargetsVisible
+        if (imageDragNativeTargets.isEmpty() || !imageDragShareTargetsVisible
                 || imageDragShareTargetScrollView == null
                 || imageDragShareTargetScrollView.getVisibility() != View.VISIBLE) {
             return -1;
         }
         autoScrollImageDragShareTargets(rawX, rawY);
-        for (int index = 0; index < imageDragNativeTargetViews.size(); index++) {
+        for (int index = 0; index < imageDragNativeTargets.size(); index++) {
             AppShortcutView target = imageDragNativeTargetViews.get(index);
             if (target.getVisibility() != View.VISIBLE || !target.isShown()
                     || !target.getGlobalVisibleRect(imageDragShareHitRect)) {
@@ -5627,8 +5728,10 @@ public class MainActivity extends Activity {
 
     private void setHoveredNativeShareTarget(int targetIndex) {
         int previous = hoveredNativeShareTargetIndex;
+        if (previous == targetIndex) return;
         hoveredNativeShareTargetIndex = targetIndex;
         for (int index = 0; index < imageDragNativeTargetViews.size(); index++) {
+            if (index != previous && index != targetIndex) continue;
             AppShortcutView target = imageDragNativeTargetViews.get(index);
             boolean hovered = index == targetIndex
                     && target.getVisibility() == View.VISIBLE;
@@ -5679,7 +5782,9 @@ public class MainActivity extends Activity {
         }
         hoveredContentDropIcon = icon;
         if (icon == null) {
-            hideImageDragShareCapsule();
+            if (hoveredShareTargetIndex < 0 && hoveredNativeShareTargetIndex < 0) {
+                hideImageDragShareCapsule();
+            }
             return;
         }
         icon.animate().cancel();
@@ -5690,45 +5795,6 @@ public class MainActivity extends Activity {
                 .start();
         performHoverHaptic(icon);
         showContentDropCapsule(icon);
-    }
-
-    private void deliverDraggedContentToApp(LauncherApp app, DragEvent event) {
-        ClipData clip = event.getClipData();
-        ClipData.Item item = clip != null && clip.getItemCount() > 0
-                ? clip.getItemAt(0) : null;
-        if (app == null || app.componentName == null || item == null) {
-            return;
-        }
-        Uri uri = item.getUri();
-        CharSequence text = item.getText();
-        try {
-            Intent share;
-            if (uri != null && "content".equals(uri.getScheme())) {
-                share = new Intent(Intent.ACTION_SEND)
-                        .setType(nativeDragMimeType(event))
-                        .putExtra(Intent.EXTRA_STREAM, uri)
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
-                                | Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        .setPackage(app.packageName);
-                share.setClipData(ClipData.newUri(
-                        getContentResolver(), "OneStep media", uri));
-            } else if (!TextUtils.isEmpty(text)) {
-                share = new Intent(Intent.ACTION_SEND)
-                        .setType("text/plain")
-                        .putExtra(Intent.EXTRA_TEXT, text.toString())
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        .setPackage(app.packageName);
-            } else {
-                return;
-            }
-            startActivity(share);
-            Log.i(TAG, "Native content share to " + app.packageName
-                    + (uri != null ? " (stream)" : " (text)"));
-        } catch (RuntimeException e) {
-            Log.w(TAG, "Native content share failed for " + app.packageName, e);
-            
-            addOrFocusApp(app);
-        }
     }
 
     private static boolean isNativeMediaDrag(DragEvent event) {
@@ -5782,22 +5848,30 @@ public class MainActivity extends Activity {
     }
 
     private boolean deliverNativeContentDrop(View host, DragEvent event) {
-        float rawX = nativeDragScreenX(host, event);
-        float rawY = nativeDragScreenY(host, event);
-        int shareTarget = findImageDragShareTarget(rawX, rawY);
-        int slot = findSlotForNativeContentDrop(rawX, rawY);
-        if (shareTarget < 0 && slot < 0) {
-            
+        ClipData clip = event.getClipData();
+        ClipData.Item item = clip != null && clip.getItemCount() > 0 ? clip.getItemAt(0) : null;
+        return deliverWorkspaceContentDrop(nativeDragScreenX(host, event),
+                nativeDragScreenY(host, event), item == null ? null : item.getUri(),
+                item == null ? null : item.getText(), nativeDragMimeType(event), event);
+    }
+
+    private boolean deliverWorkspaceContentDrop(float rawX, float rawY,
+            Uri sourceUri, CharSequence dragTextContent, String advertisedMime, DragEvent nativeDrop) {
+        int specialIndex = findImageDragShareTarget(rawX, rawY);
+        ImageDragShareEntry special = specialIndex < 0 ? null : imageDragShareEntries.get(specialIndex);
+        int nativeIndex = special != null ? -1 : findNativeShareTargetIndex(rawX, rawY);
+        NativeShareTarget target = nativeIndex < 0 ? null : imageDragNativeTargets.get(nativeIndex);
+        View icon = special == null && target == null ? findContentDropIconUnder(rawX, rawY) : null;
+        LauncherApp shortcut = icon != null && icon.getTag() instanceof LauncherApp app ? app : null;
+        int slot = special == null && target == null && shortcut == null
+                ? findSlotForNativeContentDrop(rawX, rawY) : -1;
+        LauncherApp slotApp = slot < 0 ? null : windowApps[slot];
+        if (special == null && target == null && shortcut == null && slotApp == null) {
             Log.i(TAG, "Native drag dropped on no target raw=" + rawX + "," + rawY);
             Toast.makeText(this, "松手位置不在槽位上，拖到槽位或应用图标再松手",
                     Toast.LENGTH_SHORT).show();
             return false;
         }
-        ClipData clip = event.getClipData();
-        ClipData.Item clipItem = clip != null && clip.getItemCount() > 0
-                ? clip.getItemAt(0) : null;
-        Uri sourceUri = clipItem == null ? null : clipItem.getUri();
-        CharSequence dragTextContent = clipItem == null ? null : clipItem.getText();
         boolean textDrag = (sourceUri == null || !"content".equals(sourceUri.getScheme()))
                 && !TextUtils.isEmpty(dragTextContent);
         if (!textDrag && (sourceUri == null || !"content".equals(sourceUri.getScheme()))) {
@@ -5805,22 +5879,35 @@ public class MainActivity extends Activity {
             return false;
         }
         if (textDrag) {
-            if (shareTarget >= 0) {
-                deliverDraggedTextToShareTarget(shareTarget, dragTextContent.toString());
+            String text = dragTextContent.toString();
+            if (special != null) {
+                deliverDraggedTextToShareTarget(specialIndex, text);
                 return true;
             }
-            if (slot >= 0) {
-                deliverDraggedTextToSlot(slot, dragTextContent.toString());
+            if (slotApp != null) {
+                deliverDraggedTextToSlot(slot, text);
                 return true;
             }
+            return deliverGenericNativeShare(target, shortcut, "text/plain", null, text);
+        }
+        DragAndDropPermissions permissions;
+        try {
+            permissions = nativeDrop == null ? null : requestDragAndDropPermissions(nativeDrop);
+        } catch (RuntimeException failure) {
+            Log.w(TAG, "Cannot acquire native drag read permission", failure);
             return false;
         }
-        String mimeType = nativeDragMimeType(event);
         imageDragIoExecutor.execute(() -> {
-            File cached = copyNativeDragToCache(sourceUri, mimeType);
+            CachedDragContent staged;
+            try {
+                staged = copyDragContentToCache(sourceUri, advertisedMime);
+            } finally {
+                if (permissions != null) permissions.release();
+            }
+            File cached = staged == null ? null : staged.file();
             Uri shareableUri = cached == null ? null : localDraggedImageUri(cached);
             mainHandler.post(() -> {
-                if (activityDestroyed) {
+                if (activityDestroyed || exitOneStepPending || workspaceBackgroundReturnPending) {
                     deleteImageDragFile(cached);
                     return;
                 }
@@ -5829,118 +5916,111 @@ public class MainActivity extends Activity {
                     Toast.makeText(this, "无法读取拖拽内容", Toast.LENGTH_SHORT).show();
                     return;
                 }
-                if (shareTarget >= 0) {
-                    deliverDraggedImageToShareTarget(
-                            shareTarget, cached, mimeType, shareableUri);
+                String mimeType = staged.mimeType();
+                if (special != null) {
+                    deliverDraggedImageToShareTarget(special, cached, mimeType, shareableUri);
+                } else if (slotApp != null) {
+                    if (slotApp.isSameInstance(windowApps[slot]) && !embeddedSlotClosing[slot]) {
+                        Log.i(TAG, "Delivering workspace media to slot=" + slot + ", mime=" + mimeType);
+                        deliverDraggedImage(slot, cached, mimeType, shareableUri);
+                    } else {
+                        deleteImageDragFile(cached);
+                    }
+                } else if (deliverGenericNativeShare(target, shortcut, mimeType, shareableUri, null)) {
+                    scheduleImageDragFileDeletion(cached);
                 } else {
-                    deliverDraggedImage(slot, cached, mimeType, shareableUri);
+                    deleteImageDragFile(cached);
                 }
             });
         });
+        Log.i(TAG, "Received workspace media drop: slot=" + slot + ", mime=" + advertisedMime);
         return true;
     }
 
-    private File copyNativeDragToCache(Uri sourceUri, String mimeType) {
-        File directory = imageDragDirectory();
-        if (!directory.isDirectory() && !directory.mkdirs()) {
-            return null;
+    private boolean deliverGenericNativeShare(NativeShareTarget target, LauncherApp app,
+                                               String mimeType, Uri uri, String text) {
+        Intent share = new Intent(Intent.ACTION_SEND).addCategory(Intent.CATEGORY_DEFAULT)
+                .setType(mimeType).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        if (uri != null) {
+            share.putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            share.setClipData(ClipData.newUri(getContentResolver(), "OneStep media", uri));
+        } else {
+            share.putExtra(Intent.EXTRA_TEXT, text);
         }
-        String extension = mimeType.startsWith("video/") ? ".mp4" : ".png";
-        File output = new File(directory,
-                "native_" + System.currentTimeMillis() + extension);
-        try (InputStream in = getContentResolver().openInputStream(sourceUri);
-             OutputStream out = new FileOutputStream(output)) {
-            byte[] buffer = new byte[8192];
-            int read;
-            while ((read = in.read(buffer)) >= 0) {
-                out.write(buffer, 0, read);
+        if (target == null) {
+            if (app == null) return false;
+            ComponentName component = share.setPackage(app.packageName).resolveActivity(getPackageManager());
+            if (component == null) return false;
+            target = new NativeShareTarget(app.label, app.icon, app.packageName, component);
+        }
+        return launchNativeShareInContainer(target, share.setComponent(target.component));
+    }
+
+    private record CachedDragContent(File file, String mimeType) {}
+
+    private CachedDragContent copyDragContentToCache(Uri sourceUri, String advertisedMime) {
+        File directory = imageDragDirectory();
+        File output = null;
+        try {
+            String mimeType = getContentResolver().getType(sourceUri);
+            if (TextUtils.isEmpty(mimeType) || mimeType.indexOf('*') >= 0
+                    || "application/octet-stream".equals(mimeType)) {
+                mimeType = advertisedMime;
             }
-            return output;
+            String extension = MimeTypeMap.getSingleton().getExtensionFromMimeType(mimeType);
+            String suffix = extension == null ? ImageFileNamePolicy.extensionForMime(mimeType)
+                    : "." + extension;
+            if (!directory.isDirectory() && !directory.mkdirs() && !directory.isDirectory()) {
+                throw new IOException("Cannot create drag cache directory");
+            }
+            try (InputStream in = getContentResolver().openInputStream(sourceUri)) {
+                if (in == null) throw new IOException("No stream for dragged content");
+                output = File.createTempFile("drag_", suffix, directory);
+                try (OutputStream out = new FileOutputStream(output)) {
+                    byte[] buffer = new byte[8192];
+                    int read;
+                    while ((read = in.read(buffer)) != -1) {
+                        out.write(buffer, 0, read);
+                    }
+                }
+            }
+            return new CachedDragContent(output, mimeType);
         } catch (IOException | RuntimeException e) {
-            Log.w(TAG, "Cannot cache native drag content: " + e);
-            output.delete();
+            Log.w(TAG, "Cannot cache dragged content: " + e.getClass().getSimpleName());
+            deleteImageDragFile(output);
             return null;
         }
     }
 
     private void deliverDraggedTextToSlot(int slot, String text) {
+        if (slot < 0 || slot >= windowCapacity || TextUtils.isEmpty(text)) return;
         LauncherApp app = windowApps[slot];
-        EmbeddedAppHost host = slot >= 0 && slot < MAX_WINDOWS
-                ? embeddedHosts[slot] : null;
-        if (app == null || TextUtils.isEmpty(text)) {
-            return;
+        if (app == null || embeddedSlotClosing[slot]) return;
+        if (embeddedHosts[slot] instanceof WorkspaceTaskHost host && !app.isHomeEntry()) {
+            Intent share = new Intent(Intent.ACTION_SEND)
+                    .addCategory(Intent.CATEGORY_DEFAULT)
+                    .setPackage(app.packageName)
+                    .setType("text/plain")
+                    .putExtra(Intent.EXTRA_TEXT, text);
+            ComponentName component = share.resolveActivity(getPackageManager());
+            if (component != null && host.launchShare(share.setComponent(component))) {
+                if (slot != activeMainSlot) switchMainSlot(slot, true);
+                return;
+            }
         }
         try {
             ClipboardManager clipboard = getSystemService(ClipboardManager.class);
             if (clipboard != null) {
                 clipboard.setPrimaryClip(ClipData.newPlainText("onestep-paste", text));
+                Toast.makeText(this, "已复制，切到目标应用后可粘贴", Toast.LENGTH_SHORT).show();
             }
         } catch (RuntimeException e) {
-            Log.w(TAG, "Set clipboard for paste injection failed", e);
+            Log.w(TAG, "Cannot copy shared text", e);
         }
-        final int displayId = host instanceof RootVirtualDisplayHost
-                ? ((RootVirtualDisplayHost) host).getDisplayId()
-                : -1;
-        final boolean accessibilityReady =
-                DragShareAccessibilityService.isReady();
-        Log.i(TAG, "Clipboard text delivered to slot=" + slot
-                + ", package=" + app.packageName
-                + ", display=" + displayId
-                + ", accessibilityReady=" + accessibilityReady);
-        
-        new Thread(() -> {
-            boolean[] attempt = accessibilityReady && displayId >= 0
-                    ? DragShareAccessibilityService.pasteIntoDisplay(displayId, text)
-                    : new boolean[]{false, false};
-            boolean bridgedFallback = false;
-            if (!attempt[1] && host instanceof RootVirtualDisplayHost) {
-                
-                
-                attempt = ((RootVirtualDisplayHost) host).smartPasteIntoHost();
-                bridgedFallback = true;
-            }
-            final boolean[] pasteResult = attempt;
-            if (pasteResult[0] || pasteResult[1]) {
-                runOnUiThread(() -> resetSlotImeFocusChain(
-                        (RootVirtualDisplayHost) host));
-            }
-            runOnUiThread(() ->
-                    showDraggedTextPasteToast(app, accessibilityReady, pasteResult));
-        }, "onestep-a11y-paste").start();
-    }
-
-    private void resetSlotImeFocusChain(RootVirtualDisplayHost origin) {
-        if (activityDestroyed || origin == null) {
-            return;
-        }
-        origin.imeFocusCycleAsync();
-    }
-
-    private void showDraggedTextPasteToast(LauncherApp app,
-            boolean accessibilityReady, boolean[] pasteResult) {
-        if (activityDestroyed) {
-            return;
-        }
-        boolean editorLocated = pasteResult[0];
-        boolean delivered = pasteResult[1];
-        String message;
-        if (!accessibilityReady) {
-            message = "已复制到剪贴板：系统设置→无障碍→开启「VanStep 智能粘贴」后可自动填入";
-        } else if (editorLocated && delivered) {
-            message = "已定位输入框并粘贴到「" + app.label + "」";
-        } else if (editorLocated) {
-            message = "已找到输入框，但「" + app.label + "」未接受粘贴";
-        } else if (delivered) {
-            message = "已通过输入法通道投递到「" + app.label + "」，若未出现请先点一下输入框再试";
-        } else {
-            message = "已复制到剪贴板：槽位内没有可接收的输入框，点一下输入框后再拖入即可";
-        }
-        Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
     }
 
     private void setHoveredNativeDropSlot(int slot) {
         if (slot >= 0 && isMainPaneSlot(slot)) {
-            
             slot = -1;
         }
         if (slot == hoveredNativeDropSlot) {
@@ -5951,7 +6031,7 @@ public class MainActivity extends Activity {
             return;
         }
         Rect frame = null;
-        if (slot >= 0 && slot < MAX_WINDOWS) {
+        if (slot >= 0 && slot < windowCapacity) {
             Rect[] frames = calculateWindowRects();
             frame = slot < frames.length ? frames[slot] : null;
         }
@@ -5960,6 +6040,13 @@ public class MainActivity extends Activity {
             return;
         }
         View highlight = ensureNativeDropSlotHighlight();
+        if (highlight.getParent() == nativeDropSurface) {
+            int[] workspaceLocation = new int[2];
+            int[] dropLocation = new int[2];
+            workspace.getLocationOnScreen(workspaceLocation);
+            nativeDropSurface.getLocationOnScreen(dropLocation);
+            frame.offset(workspaceLocation[0] - dropLocation[0], workspaceLocation[1] - dropLocation[1]);
+        }
         FrameLayout.LayoutParams params =
                 (FrameLayout.LayoutParams) highlight.getLayoutParams();
         params.leftMargin = frame.left;
@@ -5976,8 +6063,12 @@ public class MainActivity extends Activity {
     }
 
     private View ensureNativeDropSlotHighlight() {
-        if (nativeDropSlotHighlight != null) {
+        FrameLayout parent = nativeDropSurface != null ? nativeDropSurface : workspace;
+        if (nativeDropSlotHighlight != null && nativeDropSlotHighlight.getParent() == parent) {
             return nativeDropSlotHighlight;
+        }
+        if (nativeDropSlotHighlight != null && nativeDropSlotHighlight.getParent() instanceof ViewGroup oldParent) {
+            oldParent.removeView(nativeDropSlotHighlight);
         }
         GradientDrawable drawable = new GradientDrawable();
         drawable.setColor(0x1475AA72);
@@ -5987,7 +6078,7 @@ public class MainActivity extends Activity {
         highlight.setBackground(drawable);
         highlight.setClickable(false);
         highlight.setFocusable(false);
-        workspace.addView(highlight, new FrameLayout.LayoutParams(0, 0));
+        parent.addView(highlight, new FrameLayout.LayoutParams(0, 0));
         highlight.setVisibility(View.GONE);
         nativeDropSlotHighlight = highlight;
         return highlight;
@@ -6009,7 +6100,7 @@ public class MainActivity extends Activity {
         float localX = rawX - location[0];
         float localY = rawY - location[1];
         Rect[] frames = calculateWindowRects();
-        for (int slot = 0; slot < MAX_WINDOWS && slot < frames.length; slot++) {
+        for (int slot = 0; slot < windowCapacity && slot < frames.length; slot++) {
             Rect frame = frames[slot];
             if (frame == null || !frame.contains(Math.round(localX), Math.round(localY))) {
                 continue;
@@ -6023,192 +6114,10 @@ public class MainActivity extends Activity {
         return -1;
     }
 
-    private View createDesktopHome() {
-        FixedViewportFrameLayout page = new FixedViewportFrameLayout(this);
-        page.setCropToFill(true);
-        FrameLayout homeRoot = page.getViewport();
-        ImageView background = new ImageView(this);
-        applyCurrentListBackground(background);
-        homeRoot.addView(background, matchFrame());
-
-        LinearLayout home = new LinearLayout(this);
-        home.setOrientation(LinearLayout.VERTICAL);
-        home.setPadding(0, dp(10), 0, 0);
-        home.setBackgroundColor(0x00000000);
-        homeRoot.addView(home, matchFrame());
-
-        home.addView(createPagedDesktopAppGrid(), new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-
-        View dockLine = new View(this);
-        dockLine.setBackgroundColor(0x1a315c3e);
-        home.addView(dockLine, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(1)));
-
-        FrameLayout dock = new FrameLayout(this);
-        dock.setPadding(0, dp(4), 0, dp(26));
-        dock.setBackgroundColor(0x1275aa72);
-        int dockCount = getDockAppCount();
-        int dockStart = Math.max(0, launcherApps.size() - dockCount);
-        dock.addView(createAppRows(dockStart, dockCount, desktopGridColumns,
-                94, getDesktopGridIconSizeDp(), getDesktopGridTextSizeDp(), true),
-                matchFrame());
-        home.addView(dock, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(128)));
-        return page;
-    }
-
-    private View createPagedDesktopAppGrid() {
-        FrameLayout panel = new FrameLayout(this);
-        panel.setPadding(0, 0, 0, 0);
-        panel.setBackgroundColor(Color.TRANSPARENT);
-
-        PagingHorizontalScrollView pager = new PagingHorizontalScrollView(this);
-        pager.setFillViewport(true);
-        pager.setHorizontalScrollBarEnabled(false);
-        pager.setVerticalScrollBarEnabled(false);
-        pager.setOverScrollMode(View.OVER_SCROLL_NEVER);
-        panel.addView(pager, matchFrame());
-
-        LinearLayout pages = new LinearLayout(this);
-        pages.setOrientation(LinearLayout.HORIZONTAL);
-        pages.setGravity(Gravity.CENTER_VERTICAL);
-        pager.addView(pages, new HorizontalScrollView.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT));
-
-        int appCount = Math.max(0, launcherApps.size() - getDockAppCount());
-        int pageSize = desktopGridRows * desktopGridColumns;
-        int pageCount = Math.max(1, (appCount + pageSize - 1) / pageSize);
-        for (int pageIndex = 0; pageIndex < pageCount; pageIndex++) {
-            FrameLayout placeholder = new FrameLayout(this);
-            placeholder.setTag(pageIndex);
-            pages.addView(placeholder, new LinearLayout.LayoutParams(dp(320),
-                    ViewGroup.LayoutParams.MATCH_PARENT));
-        }
-
-        pager.addOnLayoutChangeListener((view, left, top, right, bottom,
-                                         oldLeft, oldTop, oldRight, oldBottom) ->
-                updatePagedGridPageWidths(pager, pages));
-        pager.setOnScrollChangeListener((view, scrollX, scrollY, oldScrollX,
-                                         oldScrollY) ->
-                fillVisiblePagedGridPages(pager, pages));
-        pager.post(() -> {
-            updatePagedGridPageWidths(pager, pages);
-            fillVisiblePagedGridPages(pager, pages);
-        });
-        return panel;
-    }
-
-    private void fillVisiblePagedGridPages(HorizontalScrollView pager,
-                                           LinearLayout pages) {
-        int pageWidth = Math.max(1, pager.getWidth());
-        if (pageWidth <= 1) {
-            return;
-        }
-        int appCount = Math.max(0, launcherApps.size() - getDockAppCount());
-        int pageSize = desktopGridRows * desktopGridColumns;
-        int pageCount = Math.max(1, (appCount + pageSize - 1) / pageSize);
-        int firstVisible = pager.getScrollX() / pageWidth;
-        int lastVisible = (pager.getScrollX() + pageWidth - 1) / pageWidth;
-        for (int pageIndex = Math.max(0, firstVisible - 1);
-                pageIndex <= Math.min(pageCount - 1, lastVisible + 1);
-                pageIndex++) {
-            View child = pages.getChildAt(pageIndex);
-            if (!(child instanceof FrameLayout)
-                    || !(child.getTag() instanceof Integer)) {
-                continue;
-            }
-            int index = (Integer) child.getTag();
-            int pageAppCount = Math.min(pageSize,
-                    Math.max(0, appCount - index * pageSize));
-            LinearLayout page = createFixedAppGridPage(index * pageSize,
-                    pageAppCount);
-            page.setTag(child.getTag());
-            pages.removeView(child);
-            pages.addView(page, pageIndex, new LinearLayout.LayoutParams(dp(320),
-                    ViewGroup.LayoutParams.MATCH_PARENT));
-        }
-    }
-    private int getDockAppCount() {
-        return Math.min(desktopGridColumns, Math.max(0, launcherApps.size()));
-    }
-
-    private void updatePagedGridPageWidths(HorizontalScrollView pager, LinearLayout pages) {
-        int pageWidth = Math.max(1, pager.getWidth());
-        for (int i = 0; i < pages.getChildCount(); i++) {
-            View child = pages.getChildAt(i);
-            ViewGroup.LayoutParams lp = child.getLayoutParams();
-            if (lp.width != pageWidth) {
-                lp.width = pageWidth;
-                child.setLayoutParams(lp);
-            }
-        }
-        if (pager instanceof PagingHorizontalScrollView) {
-            ((PagingHorizontalScrollView) pager).snapToNearestPage();
-        }
-    }
-
-    private LinearLayout createFixedAppGridPage(int startIndex, int count) {
-        LinearLayout page = new LinearLayout(this);
-        page.setOrientation(LinearLayout.VERTICAL);
-        page.setPadding(0, 0, 0, 0);
-
-        for (int rowIndex = 0; rowIndex < desktopGridRows; rowIndex++) {
-            LinearLayout row = new LinearLayout(this);
-            row.setGravity(Gravity.CENTER);
-            page.addView(row, new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-
-            for (int column = 0; column < desktopGridColumns; column++) {
-                int localIndex = rowIndex * desktopGridColumns + column;
-                int appIndex = startIndex + localIndex;
-                FrameLayout cell = new FrameLayout(this);
-                row.addView(cell, new LinearLayout.LayoutParams(0,
-                        ViewGroup.LayoutParams.MATCH_PARENT, 1f));
-
-                if (localIndex >= count || appIndex >= launcherApps.size()) {
-                    continue;
-                }
-
-                LauncherApp app = launcherApps.get(appIndex);
-                AppShortcutView shortcut = new AppShortcutView(this, true,
-                        getDesktopGridIconSizeDp(), getDesktopGridTextSizeDp());
-                shortcut.bind(app);
-                shortcut.setTag(app);
-                shortcut.setOnClickListener(v -> addOrFocusApp(app));
-                    installPressDragGesture(shortcut, app);
-                cell.addView(shortcut, matchFrame());
-                shortcutViews.add(shortcut);
-            }
-        }
-        return page;
-    }
-
-    private int getDesktopGridIconSizeDp() {
-        if (desktopGridRows >= 6 || desktopGridColumns >= 5) {
-            return 38;
-        }
-        if (desktopGridRows >= 5 || desktopGridColumns >= 4) {
-            return 44;
-        }
-        return 52;
-    }
-
-    private float getDesktopGridTextSizeDp() {
-        if (desktopGridRows >= 6 || desktopGridColumns >= 5) {
-            return 9f;
-        }
-        if (desktopGridRows >= 5 || desktopGridColumns >= 4) {
-            return 10f;
-        }
-        return 11f;
-    }
-
     private void loadOneStepSettings() {
         settingsStore = new OneStepSettingsStore(this);
+        experimental = WorkspaceExperimentalSettings.read(this);
         OneStepSettings settings = settingsStore.load();
-        desktopGridRows = settings.desktopGridRows;
-        desktopGridColumns = settings.desktopGridColumns;
         topAppIconScalePct = settings.topAppIconScalePct;
         topAppStripSpacingScalePct = settings.topAppStripSpacingScalePct;
         topAppStripVerticalPaddingScalePct = settings.topAppStripVerticalPaddingScalePct;
@@ -6218,6 +6127,18 @@ public class MainActivity extends Activity {
         bottomGestureSpacingEnabled = settings.bottomGestureSpacingEnabled;
         verticalWindowLayout = settings.verticalWindowLayout;
         sideWindowCount = settings.sideWindowCount;
+        int legacyCount = WorkspaceExperimentalSettings.legacyWindowCount(this);
+        if (legacyCount > 0) {
+            if (experimental.enabled()) {
+                int mainCount = shouldUseDualMainLayout(getResources().getConfiguration()) ? 2 : 1;
+                int legacySides = legacyCount - mainCount;
+                experimental = experimental.unlockSideWindows(legacySides > MAX_SIDE_WINDOWS);
+                sideWindowCount = sanitizeSideWindowCount(legacySides, experimental.sideWindowLimit());
+                settingsStore.saveSideWindowCount(sideWindowCount);
+            }
+            WorkspaceExperimentalSettings.save(this, experimental);
+        }
+        windowCapacity = Math.max(WorkspaceWindowProtocol.NORMAL_TASK_CAPACITY, selectedSideWindowCount() + 2);
         topNavVerticalMarginScalePct = settings.topNavVerticalMarginScalePct;
         oneStepTriggerAreaScalePct = settings.oneStepTriggerAreaScalePct;
         cornerTriggerSensitivityPct = settings.cornerTriggerSensitivityPct;
@@ -6265,7 +6186,7 @@ public class MainActivity extends Activity {
                 ? Collections.emptySet() : new LinkedHashSet<>(keys);
         settingsStore.saveTopAppPinnedKeys(topAppPinnedInstanceKeys);
         updateSettingsPageViews();
-        rebuildTopChromeContent();
+        updateShortcutAppStatuses();
     }
 
     private List<String> orderTopAppKeysForStrip(List<String> savedOrder) {
@@ -6449,11 +6370,12 @@ public class MainActivity extends Activity {
     }
 
     private void saveTopAppListConfiguration(
-            List<String> orderedKeys, Set<String> selectedKeys) {
+            List<String> orderedKeys, Set<String> selectedKeys, boolean manualOrder) {
+        if (manualOrder) settingsStore.saveTopAppSortMode(0);
         settingsStore.saveTopAppListConfig(orderedKeys, selectedKeys);
         reconcileTopAppListConfiguration();
         updateSettingsPageViews();
-        rebuildTopChromeContent();
+        updateShortcutAppStatuses();
     }
 
     private void applyTopAppListSortMode(int mode) {
@@ -6466,7 +6388,7 @@ public class MainActivity extends Activity {
         List<String> ordered = new ArrayList<>(config.orderedKeys);
         if (mode == 1) {
             
-            applyFrequencyTopAppListSortAsync(ordered, config.selectedKeys);
+            applyFrequencyTopAppListSortAsync();
             return;
         } else if (mode == 2) {
             
@@ -6480,13 +6402,10 @@ public class MainActivity extends Activity {
         settingsStore.saveTopAppListConfig(ordered, config.selectedKeys);
         reconcileTopAppListConfiguration();
         updateSettingsPageViews();
-        rebuildTopChromeContent();
-        
         updateShortcutAppStatuses();
     }
 
-    private void applyFrequencyTopAppListSortAsync(final List<String> ordered,
-            final Set<String> selectedKeys) {
+    private void applyFrequencyTopAppListSortAsync() {
         if (topAppUsageQueryPending) {
             return;
         }
@@ -6504,6 +6423,9 @@ public class MainActivity extends Activity {
                 topAppUsageQueryPending = false;
                 topAppLastUsedCache = resolved.lastUsed;
                 topAppLaunchCountCache = resolved.launchCounts;
+                if (settingsStore.loadTopAppSortMode() != 1) return;
+                OneStepSettingsStore.TopAppListConfig current = settingsStore.loadTopAppListConfig();
+                List<String> ordered = new ArrayList<>(current.orderedKeys);
                 Map<String, String> pkgByKey = topAppPackageByKey();
                 Collections.sort(ordered, (left, right) -> {
                     long leftTime = resolved.lastUsed.getOrDefault(
@@ -6515,10 +6437,9 @@ public class MainActivity extends Activity {
                     }
                     return left.compareToIgnoreCase(right);
                 });
-                settingsStore.saveTopAppListConfig(ordered, selectedKeys);
+                settingsStore.saveTopAppListConfig(ordered, current.selectedKeys);
                 reconcileTopAppListConfiguration();
                 updateSettingsPageViews();
-                rebuildTopChromeContent();
                 updateShortcutAppStatuses();
             });
         });
@@ -6543,252 +6464,6 @@ public class MainActivity extends Activity {
             Log.w(TAG, "Resolve default home failed", e);
         }
         return null;
-    }
-
-    private void loadBuiltInDesktopApps() {
-        try {
-            builtInDesktopApps = launcherAppRepository.loadHomeApps();
-        } catch (RuntimeException e) {
-            builtInDesktopApps = Collections.emptyList();
-            Log.w(TAG, "Loading system desktop applications failed", e);
-        }
-        ComponentName selectedComponent = settingsStore.getBuiltInDesktopComponent();
-        boolean desktopPreferenceExplicitlySet =
-                settingsStore.isDesktopPreferenceExplicitlySet();
-        oneStepDesktopSelected = settingsStore.isOneStepDesktopSelected();
-        builtInDesktopApp = oneStepDesktopSelected
-                ? null : findAppByComponent(builtInDesktopApps, selectedComponent);
-        if (!desktopPreferenceExplicitlySet) {
-            applyPreferredEmbeddedDesktopDefault();
-        } else if (!oneStepDesktopSelected && builtInDesktopApp == null) {
-            oneStepDesktopSelected = true;
-            settingsStore.saveOneStepDesktop();
-        }
-        builtInDesktopResolutionFresh = true;
-    }
-
-    private void applyPreferredEmbeddedDesktopDefault() {
-        LauncherApp preferred = findAppByPackageName(
-                builtInDesktopApps, PREFERRED_EMBEDDED_DESKTOP_PACKAGE);
-        if (preferred != null) {
-            oneStepDesktopSelected = false;
-            builtInDesktopApp = preferred;
-            settingsStore.saveBuiltInDesktopComponent(preferred.componentName);
-            Log.i(TAG, "Auto-embedded preferred Smartisan desktop: "
-                    + preferred.componentKey());
-        } else {
-            oneStepDesktopSelected = true;
-            builtInDesktopApp = null;
-            settingsStore.saveOneStepDesktop();
-        }
-    }
-
-    private LauncherApp findAppByPackageName(List<LauncherApp> apps, String packageName) {
-        if (packageName == null || apps == null) {
-            return null;
-        }
-        for (LauncherApp app : apps) {
-            if (packageName.equals(app.packageName)) {
-                return app;
-            }
-        }
-        return null;
-    }
-
-    private void loadBuiltInDesktopAppsForStartup() {
-        ComponentName selectedComponent = settingsStore.getBuiltInDesktopComponent();
-        oneStepDesktopSelected = settingsStore.isOneStepDesktopSelected();
-        if (!oneStepDesktopSelected && selectedComponent != null
-                && directBootPrewarmDesktopApp != null
-                && selectedComponent.equals(directBootPrewarmDesktopApp.componentName)) {
-            builtInDesktopApp = directBootPrewarmDesktopApp;
-            builtInDesktopApps = Collections.singletonList(directBootPrewarmDesktopApp);
-            builtInDesktopResolutionFresh = true;
-            return;
-        }
-        loadBuiltInDesktopApps();
-    }
-
-    private LauncherApp findAppByComponent(
-            List<LauncherApp> apps, ComponentName componentName) {
-        if (componentName == null || apps == null) {
-            return null;
-        }
-        for (LauncherApp app : apps) {
-            if (componentName.equals(app.componentName)) {
-                return app;
-            }
-        }
-        return null;
-    }
-
-    private void saveBuiltInDesktop(LauncherApp app) {
-        if (app == null || launcherAppRepository == null) {
-            return;
-        }
-        LauncherApp previousDesktop = oneStepDesktopSelected ? null : builtInDesktopApp;
-        LauncherApp resolved;
-        try {
-            resolved = launcherAppRepository.loadHomeApp(app.componentName);
-        } catch (RuntimeException e) {
-            resolved = null;
-        }
-        if (resolved == null) {
-            Toast.makeText(this, "该桌面当前不可用", Toast.LENGTH_SHORT).show();
-            loadBuiltInDesktopApps();
-            updateSettingsPageViews();
-            return;
-        }
-        boolean desktopChanged = previousDesktop == null
-                || !previousDesktop.isSameInstance(resolved);
-        builtInDesktopApp = resolved;
-        oneStepDesktopSelected = false;
-        settingsStore.saveBuiltInDesktopComponent(resolved.componentName);
-        boolean replaced = false;
-        List<LauncherApp> updatedApps = new ArrayList<>(builtInDesktopApps);
-        for (int index = 0; index < updatedApps.size(); index++) {
-            if (resolved.componentName.equals(updatedApps.get(index).componentName)) {
-                updatedApps.set(index, resolved);
-                replaced = true;
-                break;
-            }
-        }
-        if (!replaced) {
-            updatedApps.add(resolved);
-        }
-        builtInDesktopApps = updatedApps;
-        updateSettingsPageViews();
-        Toast.makeText(this, "已将“" + resolved.label + "”设为内置桌面",
-                Toast.LENGTH_SHORT).show();
-        if (desktopChanged) {
-            LauncherApp selectedDesktop = resolved;
-            stopPreviousBuiltInDesktop(previousDesktop,
-                    () -> forceStopBuiltInDesktopBeforeRestart(
-                            selectedDesktop, this::restartOneStepTask));
-        }
-    }
-
-    private void stopPreviousBuiltInDesktop(LauncherApp previousDesktop, Runnable completion) {
-        if (previousDesktop == null
-                || TextUtils.equals(previousDesktop.packageName, getPackageName())) {
-            mainHandler.post(completion);
-            return;
-        }
-        int displayedSlot = findSlot(previousDesktop);
-        if (displayedSlot >= 0 && isWindowSlotEnabled(displayedSlot)
-                && windowViews[displayedSlot] != null) {
-            dismissDisplayedBuiltInDesktop(displayedSlot, previousDesktop, completion);
-            return;
-        }
-        String packageName = previousDesktop.packageName;
-        int userId = previousDesktop.userId();
-        boolean currentUser = previousDesktop.isCurrentUser();
-        try {
-            mediaRootExecutor.execute(() -> {
-                ShellCommandResult result = runMainPrivilegedCommand(
-                        "am force-stop --user " + userId + " " + mainShellQuote(packageName),
-                        "force-stop previous built-in desktop " + packageName, true);
-                if (!result.isSuccess() && currentUser) {
-                    result = runMainPrivilegedCommand(
-                            "am force-stop " + mainShellQuote(packageName),
-                            "fallback force-stop previous built-in desktop "
-                                    + packageName, true);
-                }
-                if (!result.isSuccess()) {
-                    Log.e(TAG, "Force-stop previous built-in desktop failed: "
-                            + packageName + " exit=" + result.exitCode);
-                }
-                mainHandler.post(completion);
-            });
-        } catch (RuntimeException e) {
-            Log.w(TAG, "Queue previous built-in desktop stop failed: "
-                    + e.getClass().getSimpleName());
-            mainHandler.post(completion);
-        }
-    }
-
-    private void forceStopBuiltInDesktopBeforeRestart(
-            LauncherApp desktopApp, Runnable completion) {
-        if (desktopApp == null
-                || TextUtils.equals(desktopApp.packageName, getPackageName())) {
-            mainHandler.post(completion);
-            return;
-        }
-        String packageName = desktopApp.packageName;
-        int userId = desktopApp.userId();
-        boolean currentUser = desktopApp.isCurrentUser();
-        try {
-            mediaRootExecutor.execute(() -> {
-                ShellCommandResult result = runMainPrivilegedCommand(
-                        "am force-stop --user " + userId + " " + mainShellQuote(packageName),
-                        "reset selected built-in desktop before OneStep restart "
-                                + packageName, true);
-                if (!result.isSuccess() && currentUser) {
-                    result = runMainPrivilegedCommand(
-                            "am force-stop " + mainShellQuote(packageName),
-                            "fallback reset selected built-in desktop before OneStep restart "
-                                    + packageName, true);
-                }
-                if (!result.isSuccess()) {
-                    Log.e(TAG, "Reset selected built-in desktop failed: "
-                            + packageName + " exit=" + result.exitCode);
-                }
-                mainHandler.post(completion);
-            });
-        } catch (RuntimeException e) {
-            Log.w(TAG, "Queue selected built-in desktop reset failed: "
-                    + e.getClass().getSimpleName());
-            mainHandler.post(completion);
-        }
-    }
-
-    private void restartOneStepTask() {
-        if (activityDestroyed) {
-            return;
-        }
-        prepareEmbeddedResourcesForDesktopRestart();
-        Intent restartIntent = new Intent(this, MainActivity.class)
-                .setAction(Intent.ACTION_MAIN)
-                .addCategory(Intent.CATEGORY_HOME)
-                .putExtra(EXTRA_SHOW_DESKTOP_HOME, true)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
-                        | Intent.FLAG_ACTIVITY_CLEAR_TASK
-                        | Intent.FLAG_ACTIVITY_NO_ANIMATION);
-        try {
-            startActivity(restartIntent);
-            overridePendingTransition(0, 0);
-        } catch (ActivityNotFoundException | SecurityException e) {
-            Log.e(TAG, "Unable to restart OneStep after built-in desktop change", e);
-            recreate();
-        }
-    }
-
-    private void prepareEmbeddedResourcesForDesktopRestart() {
-        if (!suppressEmbeddedStarts) {
-            suppressEmbeddedStarts = true;
-            embeddedStartEpoch++;
-            embeddedStartEpochStore.persist(embeddedStartEpoch);
-        }
-        mainSlotSwitchGeneration++;
-        clearPendingMainSlotSwitch();
-        releaseEmbeddedResources(true);
-    }
-
-    private void saveOneStepDesktop() {
-        LauncherApp previousDesktop = oneStepDesktopSelected ? null : builtInDesktopApp;
-        builtInDesktopApp = null;
-        oneStepDesktopSelected = true;
-        settingsStore.saveOneStepDesktop();
-        updateSettingsPageViews();
-        Toast.makeText(this, "已将“OneStep桌面”设为内置桌面",
-                Toast.LENGTH_SHORT).show();
-        stopPreviousBuiltInDesktop(previousDesktop, () -> {
-            if (activityDestroyed) {
-                return;
-            }
-            rebuildDesktopHomeViews();
-            requestDesktopHomeInMain();
-        });
     }
 
     private List<LauncherApp> loadDefaultHomeCandidates() {
@@ -6912,6 +6587,13 @@ public class MainActivity extends Activity {
                 applyCurrentListBackground(target);
             }
             @Override public void pickBackground() { pickBackgroundFromGallery(); }
+            @Override public boolean backgroundBlurEnabled() {
+                return settingsStore.isBackgroundBlurEnabled();
+            }
+            @Override public void saveBackgroundBlurEnabled(boolean enabled) {
+                settingsStore.saveBackgroundBlurEnabled(enabled);
+                if (oneStepBackgroundView != null) oneStepBackgroundView.setBlurEnabled(enabled);
+            }
             @Override public void previewCornerTrigger() { showCornerTriggerPreview(); }
             @Override public int oneStepTriggerAreaScalePct() {
                 return oneStepTriggerAreaScalePct;
@@ -6939,7 +6621,8 @@ public class MainActivity extends Activity {
             }
             @Override public boolean verticalWindowLayout() { return verticalWindowLayout; }
             @Override public boolean logRecordingEnabled() { return logRecordingEnabled; }
-            @Override public int sideWindowCount() { return sideWindowCount; }
+            @Override public int sideWindowCount() { return selectedSideWindowCount(); }
+            @Override public int maxSideWindowCount() { return experimental.sideWindowLimit(); }
             @Override public List<LauncherApp> topAppCandidates() {
                 return new ArrayList<>(orderedTopAppCandidates);
             }
@@ -6947,8 +6630,36 @@ public class MainActivity extends Activity {
                 return new LinkedHashSet<>(selectedTopAppInstanceKeys);
             }
             @Override public void saveTopAppList(
-                    List<String> orderedKeys, Set<String> selectedKeys) {
-                MainActivity.this.saveTopAppListConfiguration(orderedKeys, selectedKeys);
+                    List<String> orderedKeys, Set<String> selectedKeys, boolean manualOrder) {
+                MainActivity.this.saveTopAppListConfiguration(orderedKeys, selectedKeys, manualOrder);
+            }
+            @Override public void setWorkspaceSettingsEditing(boolean editing) {
+                workspaceSettingsEditing = editing;
+                updateSettingsInputWindow();
+                if (editing && isInternalSettingsSlot(activeMainSlot) && !exitOneStepPending
+                        && workspaceTaskClient != null) {
+                    workspaceTaskClient.focusWorkspaceSettings();
+                }
+            }
+            @Override public void onSettingsClosed() {
+                workspaceSettingsEditing = false;
+                updateSettingsInputWindow();
+                if (multiWindowMode && experimental.enabled() && !exitOneStepPending) {
+                    int preferred = settingsReturnSlot;
+                    workspace.post(() -> settleExperimentalSettingsClose(preferred));
+                }
+                settingsReturnSlot = -1;
+            }
+            @Override public float workspaceLayoutAspect() {
+                Rect area = workspaceWindowArea();
+                return area.width() / (float) Math.max(1, area.height());
+            }
+            @Override public List<Rect> workspaceLayoutDefaults() {
+                return WorkspaceExperimentalLayout.normalizedFrames(calculateBaseWindowRects(true),
+                        workspaceWindowArea(), experimentalLayoutSlots());
+            }
+            @Override public void applyExperimentalWorkspace(WorkspaceExperimentalSettings.Config config) {
+                MainActivity.this.applyExperimentalWorkspace(config);
             }
             @Override public int topAppListSortMode() {
                 return settingsStore.loadTopAppSortMode();
@@ -6984,24 +6695,6 @@ public class MainActivity extends Activity {
             @Override public Map<String, Integer> queryTopAppLaunchCountsSync() {
                 queryTopAppLastUsedWithAccess();
                 return topAppLaunchCountCache;
-            }
-            @Override public List<LauncherApp> builtInDesktopApps() {
-                return new ArrayList<>(builtInDesktopApps);
-            }
-            @Override public String builtInDesktopComponentKey() {
-                return builtInDesktopApp == null ? "" : builtInDesktopApp.componentKey();
-            }
-            @Override public boolean oneStepDesktopSelected() {
-                return oneStepDesktopSelected;
-            }
-            @Override public void refreshBuiltInDesktopApps() {
-                MainActivity.this.loadBuiltInDesktopApps();
-            }
-            @Override public void saveOneStepDesktop() {
-                MainActivity.this.saveOneStepDesktop();
-            }
-            @Override public void saveBuiltInDesktop(LauncherApp app) {
-                MainActivity.this.saveBuiltInDesktop(app);
             }
             @Override public List<LauncherApp> defaultHomeCandidates() {
                 return MainActivity.this.loadDefaultHomeCandidates();
@@ -7054,8 +6747,11 @@ public class MainActivity extends Activity {
             @Override public void saveSideWindowCount(int count) {
                 MainActivity.this.saveSideWindowCount(count);
             }
-            @Override public void exportSessionLog() {
-                MainActivity.this.exportSessionLog();
+            @Override public void exportSessionLog(String diagnosticSummary) {
+                MainActivity.this.exportSessionLog(diagnosticSummary);
+            }
+            @Override public void onVanStepDisabled() {
+                leaveDisabledWorkspace();
             }
             @Override public boolean rootAuthorizationGranted() {
                 return persistentRootShell.hasConfirmedRootAccess();
@@ -7067,24 +6763,8 @@ public class MainActivity extends Activity {
             @Override public boolean openKernelSuManager() {
                 return MainActivity.this.openKernelSuManager();
             }
-            @Override public void loadZygiskHookSettings(
-                    SettingsPanelController.HookSettingsResultCallback callback) {
-                MainActivity.this.loadZygiskHookSettings(callback);
-            }
-            @Override public void saveZygiskHookSettings(
-                    boolean secureWindowEnabled,
-                    boolean statusBarOverlayEnabled,
-                    boolean primaryHomeEnhancementEnabled,
-                    boolean imeGuardEnabled,
-                    boolean imageDragSharingEnabled,
-                    SettingsPanelController.HookSettingsResultCallback callback) {
-                MainActivity.this.saveZygiskHookSettings(
-                        secureWindowEnabled, statusBarOverlayEnabled,
-                        primaryHomeEnhancementEnabled, imeGuardEnabled,
-                        imageDragSharingEnabled, callback);
-            }
-            @Override public void rebootDevice() {
-                MainActivity.this.rebootDeviceForHookSettings();
+            @Override public boolean workspaceConnected() {
+                return workspaceTaskClient != null && workspaceTaskClient.isConnected();
             }
         });
     }
@@ -7206,270 +6886,17 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void invalidateWindowPlaceholderBackgrounds() {
-        for (OneStepWindowView windowView : windowViews) {
-            if (windowView != null) {
-                windowView.invalidatePlaceholderBackground();
-            }
-        }
-    }
-
-    private void showDesktopHomeInMain() {
-        if (!desktopHomeRequestPending) {
-            return;
-        }
-        if (activityDestroyed || activeMainSlot < 0 || activeMainSlot >= MAX_WINDOWS) {
-            desktopHomeRequestPending = false;
-            return;
-        }
-        if (isWindowAnimationRunning() || mainSlotSwitchPendingSlot >= 0
-                || mainContentReplacementPendingSlot >= 0 || pendingMainAppStartSlot >= 0
-                || pendingInternalSettingsSlot >= 0 || pendingDesktopHomeSlot >= 0) {
-            mainHandler.removeCallbacks(showDesktopHomeRunnable);
-            mainHandler.postDelayed(showDesktopHomeRunnable, 80L);
-            return;
-        }
-        LauncherApp selectedDesktop = resolveBuiltInDesktopApp();
-        if (selectedDesktop != null) {
-            Log.i(TAG, "Show desktop: built-in app branch, app="
-                    + selectedDesktop.componentKey());
-            desktopHomeRequestPending = false;
-            showBuiltInDesktopInMain(selectedDesktop);
-            return;
-        }
-        int desktopSlot = findDesktopHomeSlot();
-        Log.i(TAG, "Show desktop: internal view branch, desktopSlot=" + desktopSlot
-                + ", activeMain=" + activeMainSlot);
-        if (desktopSlot == activeMainSlot) {
-            desktopHomeRequestPending = false;
-            return;
-        }
-        desktopHomeRequestPending = false;
-        if (desktopSlot >= 0) {
-            if (!embeddedSlotClosing[desktopSlot]) {
-                switchMainSlot(desktopSlot, true);
-            }
-            return;
-        }
-
-        int emptySideSlot = findEmptySideSlot();
-        boolean mainOccupied = windowApps[activeMainSlot] != null
-                || isInternalSettingsSlot(activeMainSlot);
-        AppLaunchPlacement placement = AppLaunchPlacement.decide(
-                activeMainSlot, mainOccupied, emptySideSlot);
-        switch (placement.action) {
-            case START_IN_MAIN:
-                Log.i(TAG, "Show desktop placement: START_IN_MAIN slot="
-                        + placement.targetSlot);
-                windowViews[activeMainSlot].showDesktopHome();
-                renderWindows();
-                break;
-            case START_IN_SIDE_AND_PROMOTE:
-                Log.i(TAG, "Show desktop placement: START_IN_SIDE_AND_PROMOTE slot="
-                        + placement.targetSlot);
-                stageDesktopHomeForMainPromotion(placement.targetSlot);
-                break;
-            case REPLACE_MAIN:
-                Log.i(TAG, "Show desktop placement: REPLACE_MAIN slot="
-                        + placement.targetSlot);
-                replaceMainWithDesktopHome();
-                break;
-        }
-    }
-
-    private LauncherApp resolveBuiltInDesktopApp() {
-        if (oneStepDesktopSelected) {
-            return null;
-        }
-        if (launcherAppRepository == null) {
-            return null;
-        }
-        if (builtInDesktopApp == null) {
-            loadBuiltInDesktopApps();
-            updateSettingsPageViews();
-            return builtInDesktopApp;
-        }
-        if (builtInDesktopResolutionFresh) {
-            builtInDesktopResolutionFresh = false;
-            return builtInDesktopApp;
-        }
-        try {
-            LauncherApp resolved = launcherAppRepository.loadHomeApp(
-                    builtInDesktopApp.componentName);
-            if (resolved != null) {
-                builtInDesktopApp = resolved;
-                return resolved;
-            }
-        } catch (RuntimeException e) {
-            Log.w(TAG, "Resolving selected built-in desktop failed", e);
-        }
-        loadBuiltInDesktopApps();
-        updateSettingsPageViews();
-        return builtInDesktopApp;
-    }
-
-    private void showBuiltInDesktopInMain(LauncherApp desktopApp) {
-        suppressEmbeddedStarts = false;
-        int desktopSlot = findSlotByComponent(desktopApp.componentName);
-        Log.i(TAG, "Show built-in desktop: componentSlot=" + desktopSlot
-                + ", activeMain=" + activeMainSlot
-                + ", app=" + desktopApp.componentKey()
-                + ", home=" + desktopApp.isHomeEntry());
-        if (desktopSlot < 0) {
-            addOrFocusApp(desktopApp);
-            return;
-        }
-
-        windowApps[desktopSlot] = desktopApp;
-        windowViews[desktopSlot].hideDesktopHome();
-        boolean moveExistingDesktop = desktopSlot != activeMainSlot
-                && !embeddedSlotClosing[desktopSlot];
-        if (moveExistingDesktop) {
-            renderWindows();
-            switchMainSlot(desktopSlot, true);
-            return;
-        }
-
-        EmbeddedAppHost host = embeddedHosts[desktopSlot];
-        
-        
-        boolean live = host != null && host.start(desktopApp);
-        boolean revealPending = host instanceof RootVirtualDisplayHost
-                && ((RootVirtualDisplayHost) host).isHostedSurfaceRevealPending(desktopApp);
-        windowViews[desktopSlot].setLiveAppVisible(live && !revealPending);
-        renderWindows();
-        if (!live && host != null) {
-            showEmbeddingHintIfNeeded(host.getUnavailableReason());
-        }
-    }
-
-    private void requestDesktopHomeInMain() {
-        desktopHomeRequestPending = true;
-        Log.i(TAG, "Request desktop home: activeMain=" + activeMainSlot
-                + ", pendingDesktopHomeSlot=" + pendingDesktopHomeSlot);
-        showDesktopHomeInMain();
-    }
-
-    private void stageDesktopHomeForMainPromotion(int slot) {
-        if (activityDestroyed || slot < 0 || slot >= MAX_WINDOWS || slot == activeMainSlot
-                || windowApps[slot] != null || isInternalSettingsSlot(slot)
-                || isDesktopHomeSlot(slot) || embeddedSlotClosing[slot]
-                || !sideSlotOrder.contains(slot) || isWindowAnimationRunning()
-                || mainSlotSwitchPendingSlot >= 0 || mainContentReplacementPendingSlot >= 0
-                || pendingMainAppStartSlot >= 0 || pendingInternalSettingsSlot >= 0
-                || pendingDesktopHomeSlot >= 0) {
-            return;
-        }
-        pendingDesktopHomeSlot = slot;
-        embeddedSyncGenerations[slot]++;
-        windowViews[slot].setLiveAppVisible(false);
-        scheduleStagedPromotionWatchdog(slot);
-        switchMainSlot(slot, true);
-    }
-
-    private boolean isPendingDesktopHomeSlot(int slot) {
-        return slot >= 0 && slot == pendingDesktopHomeSlot;
-    }
-
-    private void showPendingDesktopHomeAfterPromotion(int slot) {
-        if (!isPendingDesktopHomeSlot(slot) || slot != activeMainSlot) {
-            return;
-        }
-        pendingDesktopHomeSlot = -1;
-        if (windowApps[slot] != null || embeddedSlotClosing[slot]) {
-            
-            return;
-        }
-        windowViews[slot].showDesktopHome();
-        animateDesktopHomeAppear(slot);
-    }
-
-    private void replaceMainWithDesktopHome() {
-        int slot = activeMainSlot;
-        LauncherApp previousApp = windowApps[slot];
-        EmbeddedAppHost previousHost = embeddedHosts[slot];
-        boolean previousSettings = isInternalSettingsSlot(slot);
-        OneStepWindowView windowView = windowViews[slot];
-        if (windowView == null) {
-            return;
-        }
-        if (previousApp == null && !previousSettings) {
-            windowView.showDesktopHome();
-            renderWindows();
-            return;
-        }
-
-        if (previousApp != null && previousHost != null) {
-            previousHost.invalidateTaskResolution();
-        }
-        mainSlotSwitchGeneration++;
-        clearPendingMainSlotSwitch();
-        final int replacementGeneration = ++mainContentReplacementGeneration;
-        mainContentReplacementPendingSlot = slot;
-        scheduleContentReplacementWatchdog(slot, replacementGeneration);
-        windowView.animate().cancel();
-        windowView.setScaleX(1f);
-        windowView.setScaleY(1f);
-        windowView.setTranslationX(0f);
-        windowView.setTranslationY(0f);
-        windowView.animate()
-                .alpha(0f)
-                .setDuration(MAIN_APP_REPLACE_FADE_OUT_MS)
-                .setInterpolator(new AccelerateDecelerateInterpolator())
-                .withEndAction(() -> {
-                    if (replacementGeneration != mainContentReplacementGeneration) {
-                        return;
-                    }
-                    mainContentReplacementPendingSlot = -1;
-                    boolean stillCurrent = previousApp != null
-                            ? windowApps[slot] == previousApp
-                            : previousSettings && isInternalSettingsSlot(slot);
-                    if (activityDestroyed || slot != activeMainSlot || !stillCurrent) {
-                        windowView.setAlpha(1f);
-                        return;
-                    }
-                    if (previousApp != null) {
-                        embeddedSyncGenerations[slot]++;
-                        if (previousHost != null) {
-                            previousHost.sendHome();
-                        }
-                        windowApps[slot] = null;
-                        clearHostedAppRevealState(slot);
-                    }
-                    if (previousSettings) {
-                        hideInternalSettingsPage();
-                    }
-                    renderWindows();
-                    windowView.showDesktopHome();
-                    Log.i(TAG, "Show desktop HOME in main slot " + slot);
-                    animateDesktopHomeAppear(slot);
-                })
-                .start();
-    }
-
-    private boolean isDesktopHomeSlot(int slot) {
-        return slot >= 0 && slot < MAX_WINDOWS && windowViews[slot] != null
-                && windowViews[slot].isDesktopHomeShown();
-    }
-
-    private int findDesktopHomeSlot() {
-        for (int slot = 0; slot < MAX_WINDOWS; slot++) {
-            if (isDesktopHomeSlot(slot)) {
-                return slot;
-            }
-        }
-        return -1;
-    }
-
     private boolean isDisplayedMainDesktopSlot(int slot) {
-        if (slot < 0 || slot >= MAX_WINDOWS || embeddedSlotClosing[slot]) {
+        if (slot < 0 || slot >= windowCapacity || embeddedSlotClosing[slot]) {
             return false;
         }
         LauncherApp app = windowApps[slot];
-        return isDesktopHomeSlot(slot) || (app != null && app.isHomeEntry());
+        return app != null && app.isHomeEntry();
     }
 
     private int findDisplayedMainDesktopSlot() {
+        // The real desktop is kept as a workspace task when another app is opened.
+        if (workspaceTaskClient != null) return -1;
         if (isDisplayedMainDesktopSlot(activeMainSlot)) {
             return activeMainSlot;
         }
@@ -7488,10 +6915,9 @@ public class MainActivity extends Activity {
     private void showInternalSettingsPage() {
         dumpSlotState("showSettingsPage");
         if (settingsPanelController == null || activeMainSlot < 0
-                || activeMainSlot >= MAX_WINDOWS || isWindowAnimationRunning()
+                || activeMainSlot >= windowCapacity || isWindowAnimationRunning()
                 || mainSlotSwitchPendingSlot >= 0 || mainContentReplacementPendingSlot >= 0
-                || pendingMainAppStartSlot >= 0 || pendingInternalSettingsSlot >= 0
-                || pendingDesktopHomeSlot >= 0) {
+                || pendingMainAppStartSlot >= 0 || pendingInternalSettingsSlot >= 0) {
             return;
         }
         if (isInternalSettingsVisible()) {
@@ -7503,10 +6929,11 @@ public class MainActivity extends Activity {
             }
             return;
         }
+        settingsReturnSlot = workspaceInteractiveSlot();
+        directlyFocusedSlot = -1;
         int emptySideSlot = findEmptySideSlot();
         AppLaunchPlacement placement = AppLaunchPlacement.decide(
-                activeMainSlot, windowApps[activeMainSlot] != null
-                        || isDesktopHomeSlot(activeMainSlot), emptySideSlot);
+                activeMainSlot, windowApps[activeMainSlot] != null, emptySideSlot);
         if (placement.action == AppLaunchPlacement.Action.START_IN_SIDE_AND_PROMOTE) {
             stageInternalSettingsForMainPromotion(placement.targetSlot);
             return;
@@ -7519,6 +6946,48 @@ public class MainActivity extends Activity {
         animateInternalSettingsAppear(activeMainSlot);
     }
 
+    private void settleExperimentalSettingsClose(int preferred) {
+        if (activityDestroyed || !multiWindowMode || exitOneStepPending || isInternalSettingsVisible()
+                || isWindowAnimationRunning()) return;
+        if (!hasWindowContent(activeMainSlot) && mainSlotSwitchPendingSlot < 0
+                && mainContentReplacementPendingSlot < 0) {
+            int next = findVisibleWorkspaceTaskSlot(preferred);
+            if (next >= 0) {
+                boolean wasMainPane = isMainPaneSlot(next);
+                switchMainSlot(next, false);
+                if (!wasMainPane && activeMainSlot == next) return;
+            }
+        }
+        applyWindowLayout(false);
+    }
+
+    private int findVisibleWorkspaceTaskSlot(int preferred) {
+        if (isLiveWorkspaceSlot(preferred)) return preferred;
+        int desktop = workspaceDesktopSlot();
+        if (isLiveWorkspaceSlot(desktop)) return desktop;
+        for (int slot = 0; slot < windowCapacity; slot++) {
+            if (isLiveWorkspaceSlot(slot)) return slot;
+        }
+        return -1;
+    }
+
+    private boolean isLiveWorkspaceSlot(int slot) {
+        return slot >= 0 && slot < windowCapacity && isWindowSlotEnabled(slot) && !embeddedSlotClosing[slot]
+                && embeddedHosts[slot] instanceof WorkspaceTaskHost host && host.hasTask();
+    }
+
+    private void chooseMainSlotForExit(int slot) {
+        if (slot == activeMainSlot) return;
+        if (!isMainPaneSlot(slot)) {
+            int index = sideSlotOrder.indexOf(slot);
+            if (index < 0) return;
+            sideSlotOrder.set(index, activeMainSlot);
+            if (activeMainSlot == firstMainSlot) firstMainSlot = slot;
+            else secondMainSlot = slot;
+        }
+        activeMainSlot = slot;
+    }
+
     private void hideInternalSettingsPage() {
         pendingInternalSettingsSlot = -1;
         settingsPanelController.hide();
@@ -7529,12 +6998,12 @@ public class MainActivity extends Activity {
     }
 
     private boolean isInternalSettingsSlot(int slot) {
-        return settingsPanelController != null && slot >= 0 && slot < MAX_WINDOWS
+        return settingsPanelController != null && slot >= 0 && slot < windowCapacity
                 && settingsPanelController.isShownInWindow(windowViews[slot]);
     }
 
     private int findInternalSettingsSlot() {
-        for (int slot = 0; slot < MAX_WINDOWS; slot++) {
+        for (int slot = 0; slot < windowCapacity; slot++) {
             if (isInternalSettingsSlot(slot)) {
                 return slot;
             }
@@ -7546,17 +7015,6 @@ public class MainActivity extends Activity {
         if (settingsPanelController != null) {
             settingsPanelController.refresh();
         }
-    }
-
-    private void saveGridLayout(int rows, int columns) {
-        if (!isSupportedGridLayout(rows, columns)) {
-            return;
-        }
-        desktopGridRows = rows;
-        desktopGridColumns = columns;
-        settingsStore.saveGridLayout(rows, columns);
-        updateSettingsPageViews();
-        rebuildDesktopHomeViews();
     }
 
     private void saveOneStepTriggerAreaScale(int scalePct) {
@@ -7667,7 +7125,6 @@ public class MainActivity extends Activity {
         }
         verticalWindowLayout = enabled;
         settingsStore.saveVerticalWindowLayout(enabled);
-        enforceSideWindowCountLimit();
         updateSettingsPageViews();
         rebuildTopChromeContent();
         scheduleEmbeddedSlotRefresh();
@@ -7704,29 +7161,48 @@ public class MainActivity extends Activity {
     }
 
     private void saveSideWindowCount(int count) {
-        int sanitized = sanitizeSideWindowCount(count);
-        if (!canUseSideWindowCount(sanitized)) {
-            Toast.makeText(this, "不支持该小窗口数量",
-                    Toast.LENGTH_SHORT).show();
-            return;
-        }
-        if (sanitized == sideWindowCount) {
+        int sanitized = sanitizeSideWindowCount(count, experimental.sideWindowLimit());
+        if (sanitized == selectedSideWindowCount()) {
             return;
         }
         sideWindowCount = sanitized;
         settingsStore.saveSideWindowCount(sanitized);
+        ensureWorkspaceSlotCapacity();
         updateSettingsPageViews();
         applyWindowLayout(true);
         scheduleEmbeddedSlotRefresh();
     }
 
-    private void enforceSideWindowCountLimit() {
-        int sanitized = sanitizeAllowedSideWindowCount(sideWindowCount);
-        if (sanitized == sideWindowCount) {
-            return;
+    private void applyExperimentalWorkspace(WorkspaceExperimentalSettings.Config config) {
+        if (windowAnimationController != null) windowAnimationController.finishNow();
+        boolean rearrangeTop = experimental.appsFirst() != config.appsFirst();
+        boolean sideLimitChanged = experimental.sideWindowLimit() != config.sideWindowLimit();
+        experimental = config;
+        ensureWorkspaceSlotCapacity();
+        if (sideLimitChanged) updateSettingsPageViews();
+        if (!experimental.allWindowsTouch()) directlyFocusedSlot = -1;
+        if (workspaceTaskClient != null) {
+            workspaceTaskClient.setPreserveTaskCanvas(experimental.preserveTaskCanvas());
+            workspaceTaskClient.setAllWindowsTouch(experimental.allWindowsTouch());
         }
-        sideWindowCount = sanitized;
-        settingsStore.saveSideWindowCount(sanitized);
+        Log.i(TAG, "Workspace layout " + experimental.layout() + " slots=" + getEnabledWindowCount()
+                + " edited=" + !experimental.bounds().isEmpty() + " directTouch=" + experimental.allWindowsTouch());
+        if (rearrangeTop) rebuildTopChromeContent();
+        else applyWindowLayout(false);
+    }
+
+    private void ensureWorkspaceSlotCapacity() {
+        int required = selectedSideWindowCount() + 2;
+        if (required <= windowCapacity) return;
+        if (windowAnimationController != null) windowAnimationController.finishNow();
+        int oldCapacity = windowCapacity;
+        windowCapacity = required;
+        for (int slot = oldCapacity; slot < windowCapacity; slot++) {
+            sideSlotOrder.add(slot);
+            createWindowView(slot);
+            installFreshEmbeddedHost(slot);
+        }
+        renderWindows();
     }
 
     private void saveTopNavVerticalMarginScale(int scalePct) {
@@ -7774,7 +7250,6 @@ public class MainActivity extends Activity {
         settingsStore.saveBackgroundUri(uri);
         updateSettingsPageViews();
         refreshTopChromeBackground();
-        rebuildDesktopHomeViews();
         syncSelectedBackgroundToSystem(uri);
     }
 
@@ -7809,79 +7284,10 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void rebuildDesktopHomeViews() {
-        for (OneStepWindowView windowView : windowViews) {
-            if (windowView != null) {
-                windowView.rebuildDesktopHomeIfNeeded();
-            }
-        }
-        renderWindows();
-    }
-
-    private LinearLayout createAppRows(int startIndex, int count, int columns, int cellHeightDp,
-                                      int iconSizeDp, float textSizeDp, boolean showLabel) {
-        LinearLayout rows = new LinearLayout(this);
-        rows.setOrientation(LinearLayout.VERTICAL);
-
-        int available = Math.min(count, Math.max(0, launcherApps.size() - startIndex));
-        int rowCount = Math.max(1, (available + columns - 1) / columns);
-        for (int rowIndex = 0; rowIndex < rowCount; rowIndex++) {
-            LinearLayout row = new LinearLayout(this);
-            row.setGravity(Gravity.CENTER);
-            rows.addView(row, new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, dp(cellHeightDp)));
-
-            for (int column = 0; column < columns; column++) {
-                int appIndex = startIndex + rowIndex * columns + column;
-                FrameLayout cell = new FrameLayout(this);
-                row.addView(cell, new LinearLayout.LayoutParams(0,
-                        ViewGroup.LayoutParams.MATCH_PARENT, 1f));
-
-                if (appIndex >= launcherApps.size() || appIndex >= startIndex + count) {
-                    continue;
-                }
-
-                LauncherApp app = launcherApps.get(appIndex);
-                AppShortcutView shortcut = new AppShortcutView(this, showLabel, iconSizeDp, textSizeDp);
-                shortcut.bind(app);
-                shortcut.setTag(app);
-                shortcut.setOnClickListener(v -> addOrFocusApp(app));
-                    installPressDragGesture(shortcut, app);
-                cell.addView(shortcut, matchFrame());
-                shortcutViews.add(shortcut);
-            }
-        }
-        return rows;
-    }
-
     private void createEmbeddedHosts() {
-        for (int i = 0; i < MAX_WINDOWS; i++) {
+        for (int i = 0; i < windowCapacity; i++) {
             installFreshEmbeddedHost(i);
         }
-    }
-
-    private void prewarmRootInputBridge() {
-        for (EmbeddedAppHost host : embeddedHosts) {
-            if (!(host instanceof RootVirtualDisplayHost)) {
-                continue;
-            }
-            RootVirtualDisplayHost rootHost = (RootVirtualDisplayHost) host;
-            if (!rootHost.hasRootAccess()) {
-                return;
-            }
-            rootHost.ensureRootInputBridgeStarted();
-            return;
-        }
-    }
-
-    private void startPipMonitoring() {
-        if (activityDestroyed || pipMonitoringActive) {
-            return;
-        }
-        pipMonitoringActive = true;
-        pipMonitorGeneration++;
-        mainHandler.removeCallbacks(pipMonitorRunnable);
-        mainHandler.post(pipMonitorRunnable);
     }
 
     private void stopPipMonitoring(boolean restorePosition) {
@@ -8054,26 +7460,81 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void installFreshEmbeddedHost(int slot) {
-        if (slot < 0 || slot >= MAX_WINDOWS || windowViews[slot] == null) {
+    private void initializeWorkspaceTasks() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+            showEmbeddingHintIfNeeded("实时窗口需要 Android 12 或更高版本");
             return;
         }
-        if (slot == 0 && directBootBridgePrewarmHost != null
-                && directBootPrewarmDesktopApp != null && builtInDesktopApp != null
-                && directBootPrewarmDesktopApp.isSameInstance(builtInDesktopApp)) {
-            RootVirtualDisplayHost prewarmHost = directBootBridgePrewarmHost;
-            directBootBridgePrewarmHost = null;
-            directBootPrewarmDesktopApp = null;
-            prewarmHost.completeDirectBootPrewarm();
-            embeddedHosts[slot] = prewarmHost;
-            prewarmHost.setRenderingEnabled(shouldRenderWindowSlot(slot));
-            windowViews[slot].attachEmbeddedHost(prewarmHost.getView());
-            Log.i(TAG, "Adopted Direct Boot virtual display for slot " + slot
-                    + ": display=" + prewarmHost.getDisplayId());
+        try {
+            workspaceTaskClient = new WorkspaceTaskClient(this, getTaskId(), workspace,
+                    () -> {
+                        for (int slot = 0; slot < windowViews.length; slot++) {
+                            if (windowViews[slot] != null && embeddedHosts[slot] instanceof WorkspaceTaskHost) {
+                                windowViews[slot].refreshEmbeddedContentVisibility();
+                            }
+                        }
+                        scheduleWorkspaceTaskPlacement();
+                        scheduleWorkspaceEntry();
+                        updateShortcutAppStatuses();
+                        requestRunningTaskStatusRefresh();
+                        if (settingsPanelController != null) {
+                            settingsPanelController.updateWorkspaceConnection();
+                        }
+                    }, this::onWorkspaceTaskReady, this::onWorkspaceTaskEnded, this::resetReturnedWorkspace,
+                    this::showWorkspaceHome, this::onDirectTaskFocused,
+                    this::dispatchMainBack, this::onWorkspaceNavigationTaskPlaced,
+                    this::onWorkspaceDesktopLaunch,
+                    this::isWindowAnimationRunning,
+                    this::workspaceInteractiveSlot, this::workspaceLaunchCanvas);
+            workspaceTaskClient.setPreserveTaskCanvas(experimental.preserveTaskCanvas());
+            workspaceTaskClient.setAllWindowsTouch(experimental.allWindowsTouch());
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Workspace window backend is unavailable", e);
+            Toast.makeText(this, "Xposed 系统窗口服务不可用", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private Rect workspaceLaunchCanvas() {
+        OneStepWindowView main = windowViews[activeMainSlot];
+        return main == null ? null : new Rect(0, 0, main.getWidth(), main.getHeight());
+    }
+
+    private void onDirectTaskFocused(WorkspaceTaskHost host) {
+        int slot = host.layoutSlot();
+        if (!experimental.allWindowsTouch() || !multiWindowMode || exitOneStepPending || workspaceTaskHandoffPending
+                || isInternalSettingsSlot(activeMainSlot) || isWindowAnimationRunning()
+                || slot < 0 || slot >= windowCapacity || embeddedHosts[slot] != host
+                || !shouldShowWindowSlot(slot)) return;
+        directlyFocusedSlot = slot == activeMainSlot ? -1 : slot;
+        scheduleWorkspaceTaskPlacement();
+    }
+
+    private int workspaceInteractiveSlot() {
+        if (experimental.allWindowsTouch() && !isInternalSettingsSlot(activeMainSlot)
+                && isLiveWorkspaceSlot(directlyFocusedSlot)) return directlyFocusedSlot;
+        return activeMainSlot;
+    }
+
+    private void scheduleWorkspaceTaskPlacement() {
+        if (workspaceTaskClient == null || activityDestroyed || workspace == null) return;
+        if (workspaceTaskPlacementQueued) return;
+        workspaceTaskPlacementQueued = true;
+        androidx.core.view.OneShotPreDrawListener.add(workspace, () -> {
+            workspaceTaskPlacementQueued = false;
+            if (workspaceTaskClient == null || activityDestroyed || isWindowAnimationRunning()
+                    || workspaceTaskHandoffPending || exitOneStepPending) return;
+            workspaceTaskClient.settle();
+        });
+        workspace.invalidate();
+    }
+
+    private void installFreshEmbeddedHost(int slot) {
+        if (slot < 0 || slot >= windowCapacity || windowViews[slot] == null) {
             return;
         }
         EmbeddedAppHost host = createEmbeddedHost(this, slot);
         embeddedHosts[slot] = host;
+        if (host == null) return;
         host.setRenderingEnabled(shouldRenderWindowSlot(slot));
         if (host.isAvailable()) {
             windowViews[slot].attachEmbeddedHost(host.getView());
@@ -8085,88 +7546,24 @@ public class MainActivity extends Activity {
     }
 
     private EmbeddedAppHost createEmbeddedHost(Context context, int slot) {
-        EmbeddedAppHost rootHost = new RootVirtualDisplayHost(
-                this, context, slot, rootVirtualDisplayCallbacks);
-        if (rootHost.isAvailable()) {
-            Log.i(TAG, "Using high-resolution virtual display host for slot " + slot);
-            return rootHost;
-        }
-        Log.i(TAG, "Root virtual display host unavailable for slot " + slot + ": "
-                + rootHost.getUnavailableReason());
-
-        if (hasGrantedSystemEmbeddingPermission()) {
-            EmbeddedAppHost systemHost = createHiddenActivityViewHost(context);
-            if (systemHost.isAvailable()) {
-                Log.i(TAG, "Using system ActivityView host for slot " + slot);
-                return systemHost;
-            }
-            Log.i(TAG, "System ActivityView host unavailable for slot " + slot + ": "
-                    + systemHost.getUnavailableReason());
-        }
-
-        return createHiddenActivityViewHost(context);
-    }
-
-    private HiddenActivityViewHost createHiddenActivityViewHost(Context context) {
-        return new HiddenActivityViewHost(
-                context, () -> !suppressEmbeddedStarts, this::closeHiddenActivityViewApp);
-    }
-
-    private void closeHiddenActivityViewApp(LauncherApp app, Runnable onClosed) {
-        Runnable finish = () -> {
-            if (onClosed != null) {
-                onClosed.run();
-            }
-        };
-        String packageName = app == null ? "" : app.packageName;
-        if (TextUtils.isEmpty(packageName)) {
-            mainHandler.post(finish);
-            return;
-        }
-        if (!DismissedAppClosePolicy.shouldForceStop(app.isHomeEntry())) {
-            Log.i(TAG, "Keep HOME package running after ActivityView dismissal: "
-                    + packageName);
-            mainHandler.post(finish);
-            return;
-        }
-        try {
-            mediaRootExecutor.execute(() -> {
-                int userId = app.userId();
-                ShellCommandResult result = runMainPrivilegedCommand(
-                        "am force-stop --user " + userId + " " + mainShellQuote(packageName),
-                        "force-stop dismissed ActivityView app " + packageName, true);
-                if (!result.isSuccess() && app.isCurrentUser()) {
-                    result = runMainPrivilegedCommand(
-                            "am force-stop " + mainShellQuote(packageName),
-                            "fallback force-stop dismissed ActivityView app " + packageName, true);
-                }
-                if (!result.isSuccess()) {
-                    Log.e(TAG, "Force-stop dismissed ActivityView app failed: "
-                            + packageName + " exit=" + result.exitCode);
-                }
-                mainHandler.post(finish);
-            });
-        } catch (RuntimeException e) {
-            Log.w(TAG, "Queue dismissed ActivityView close failed: "
-                    + e.getClass().getSimpleName());
-            mainHandler.post(finish);
-        }
+        if (workspaceTaskClient == null) return null;
+        return new WorkspaceTaskHost(context, slot, workspaceTaskClient);
     }
 
     private SlotShelfAnimationController createSlotShelfAnimationController() {
         return new SlotShelfAnimationController(this,
                 new SlotShelfAnimationController.Callbacks() {
                     @Override public LauncherApp app(int slot) {
-                        return slot >= 0 && slot < MAX_WINDOWS ? windowApps[slot] : null;
+                        return slot >= 0 && slot < windowCapacity ? windowApps[slot] : null;
                     }
 
                     @Override public OneStepWindowView window(int slot) {
-                        return slot >= 0 && slot < MAX_WINDOWS ? windowViews[slot] : null;
+                        return slot >= 0 && slot < windowCapacity ? windowViews[slot] : null;
                     }
 
-                    @Override public View surface(int slot) {
-                        OneStepWindowView window = window(slot);
-                        return window == null ? null : window.getEmbeddedSurfaceView();
+                    @Override public ShelfTaskHost host(int slot) {
+                        EmbeddedAppHost host = slot >= 0 && slot < windowCapacity ? embeddedHosts[slot] : null;
+                        return host instanceof ShelfTaskHost ? (ShelfTaskHost) host : null;
                     }
 
                     @Override public Rect iconBounds(LauncherApp app) {
@@ -8203,7 +7600,7 @@ public class MainActivity extends Activity {
                     }
 
                     @Override public void setHidden(int slot, boolean hidden) {
-                        if (slot < 0 || slot >= MAX_WINDOWS) {
+                        if (slot < 0 || slot >= windowCapacity) {
                             return;
                         }
                         if (!hidden) {
@@ -8214,20 +7611,20 @@ public class MainActivity extends Activity {
                         }
                         windowViews[slot].setShelfAnimationActive(hidden);
                         EmbeddedAppHost host = embeddedHosts[slot];
-                        if (host instanceof RootVirtualDisplayHost) {
-                            ((RootVirtualDisplayHost) host).setShelfAnimationHidden(hidden);
+                        if (host instanceof ShelfTaskHost) {
+                            ((ShelfTaskHost) host).setShelfAnimationHidden(hidden);
                         }
                     }
 
                     @Override public void shelve(int slot, LauncherApp app,
                                                  java.util.function.Consumer<Boolean> completion) {
-                        EmbeddedAppHost host = slot >= 0 && slot < MAX_WINDOWS
+                        EmbeddedAppHost host = slot >= 0 && slot < windowCapacity
                                 ? embeddedHosts[slot] : null;
-                        if (!(host instanceof RootVirtualDisplayHost)) {
+                        if (!(host instanceof ShelfTaskHost)) {
                             completion.accept(false);
                             return;
                         }
-                        ((RootVirtualDisplayHost) host).shelveApp(app, taskId -> {
+                        ((ShelfTaskHost) host).shelveApp(app, taskId -> {
                             if (taskId > 0) {
                                 pendingShelvedSlots.put(slot, app);
                             }
@@ -8238,14 +7635,15 @@ public class MainActivity extends Activity {
                     @Override public void restoreTask(int slot, LauncherApp app,
                                                        java.util.function.Consumer<Boolean> completion) {
                         pendingShelvedSlots.remove(slot);
-                        int taskId = rootVirtualDisplayCallbacks.shelvedTaskId(app);
-                        EmbeddedAppHost host = slot >= 0 && slot < MAX_WINDOWS
+                        int taskId = app == null || settingsStore == null
+                                ? -1 : settingsStore.shelvedTaskId(app.instanceKey());
+                        EmbeddedAppHost host = slot >= 0 && slot < windowCapacity
                                 ? embeddedHosts[slot] : null;
-                        if (taskId <= 0 || !(host instanceof RootVirtualDisplayHost)) {
+                        if (taskId <= 0 || !(host instanceof ShelfTaskHost)) {
                             completion.accept(false);
                             return;
                         }
-                        ((RootVirtualDisplayHost) host).restoreShelvedTask(app, taskId,
+                        ((ShelfTaskHost) host).restoreShelvedTask(app, taskId,
                                 completion);
                     }
 
@@ -8273,11 +7671,11 @@ public class MainActivity extends Activity {
 
                     @Override public View workspace() { return workspace; }
                     @Override public Rect[] windowFrames() { return calculateWindowRects(); }
-                    @Override public int slotCount() { return MAX_WINDOWS; }
+                    @Override public int slotCount() { return windowCapacity; }
 
                     @Override public boolean canDropOnSlot(
                             int sourceSlot, int candidateSlot) {
-                        return candidateSlot >= 0 && candidateSlot < MAX_WINDOWS
+                        return candidateSlot >= 0 && candidateSlot < windowCapacity
                                 && candidateSlot != sourceSlot
                                 && isWindowSlotEnabled(candidateSlot)
                                 && !embeddedSlotClosing[candidateSlot]
@@ -8285,7 +7683,7 @@ public class MainActivity extends Activity {
                     }
 
                     @Override public void cancelInjectedSourceTouch(int sourceSlot) {
-                        EmbeddedAppHost host = sourceSlot >= 0 && sourceSlot < MAX_WINDOWS
+                        EmbeddedAppHost host = sourceSlot >= 0 && sourceSlot < windowCapacity
                                 ? embeddedHosts[sourceSlot] : null;
                         if (host instanceof RootVirtualDisplayHost) {
                             ((RootVirtualDisplayHost) host).cancelInjectedTouchForImageDrag();
@@ -8293,7 +7691,11 @@ public class MainActivity extends Activity {
                     }
 
                     @Override public void showShareTargets(String mimeType) {
-                        showImageDragShareTargets(mimeType);
+                        showImageDragShareTargets(mimeType, null);
+                    }
+
+                    @Override public int shareControlsBottomOnScreen() {
+                        return imageDragShareControlsBottomOnScreen();
                     }
 
                     @Override public int findShareTarget(float rawX, float rawY) {
@@ -8348,7 +7750,7 @@ public class MainActivity extends Activity {
                 return false;
             }
             int sourceSlot = sourceHost.getSlot();
-            LauncherApp sourceApp = sourceSlot >= 0 && sourceSlot < MAX_WINDOWS
+            LauncherApp sourceApp = sourceSlot >= 0 && sourceSlot < windowCapacity
                     ? windowApps[sourceSlot] : null;
             return sourceApp != null && isWindowSlotEnabled(sourceSlot)
                     && !embeddedSlotClosing[sourceSlot]
@@ -8407,7 +7809,7 @@ public class MainActivity extends Activity {
             return false;
         }
         int sourceSlot = sourceHost.getSlot();
-        LauncherApp sourceApp = sourceSlot >= 0 && sourceSlot < MAX_WINDOWS
+        LauncherApp sourceApp = sourceSlot >= 0 && sourceSlot < windowCapacity
                 ? windowApps[sourceSlot] : null;
         if (sourceApp == null || !isWindowSlotEnabled(sourceSlot)
                 || embeddedSlotClosing[sourceSlot]
@@ -8474,6 +7876,11 @@ public class MainActivity extends Activity {
         ImageDragShareEntry entry = targetIndex >= 0
                 && targetIndex < imageDragShareEntries.size()
                 ? imageDragShareEntries.get(targetIndex) : null;
+        deliverDraggedImageToShareTarget(entry, imageFile, mimeType, sourceUri);
+    }
+
+    private void deliverDraggedImageToShareTarget(
+            ImageDragShareEntry entry, File imageFile, String mimeType, Uri sourceUri) {
         ImageDragShareTarget target = entry == null ? null : entry.target;
         if (activityDestroyed || entry == null || target == null
                 || imageFile == null || !imageFile.isFile()
@@ -8705,6 +8112,14 @@ public class MainActivity extends Activity {
             ImageDragShareEntry entry, Intent share) {
         ImageDragShareTarget target = entry.target;
         LauncherApp targetApp = entry.app;
+        if (multiWindowMode && workspaceTaskClient != null) {
+            if (share.getComponent() == null) return false;
+            if (targetApp == null) {
+                targetApp = new LauncherApp(imageDragShareTargetDescription(target),
+                        share.getComponent(), getDrawable(imageDragShareTargetDrawable(target)));
+            }
+            return launchWorkspaceShare(targetApp, share);
+        }
         if (!target.usesAppInstance()) {
             return launchDirectShareInContainer(target, share);
         }
@@ -8744,7 +8159,7 @@ public class MainActivity extends Activity {
         if (targetSlot < 0) {
             targetSlot = findEmptyInactiveMainSlot();
         }
-        if (targetSlot >= 0 && targetSlot < MAX_WINDOWS) {
+        if (targetSlot >= 0 && targetSlot < windowCapacity) {
             emptyHost = embeddedHosts[targetSlot];
         }
         if (targetSlot >= 0 && !(emptyHost instanceof RootVirtualDisplayHost)) {
@@ -8770,13 +8185,11 @@ public class MainActivity extends Activity {
         }
 
         int mainSlot = activeMainSlot;
-        if (mainSlot < 0 || mainSlot >= MAX_WINDOWS) {
+        if (mainSlot < 0 || mainSlot >= windowCapacity) {
             routedLaunchIntents.remove(directShareApp.instanceKey());
             return false;
         }
-        if (isDesktopHomeSlot(mainSlot)) {
-            replaceDesktopHomeWithApp(directShareApp);
-        } else if (isInternalSettingsSlot(mainSlot)) {
+        if (isInternalSettingsSlot(mainSlot)) {
             replaceInternalSettingsWithApp(directShareApp, -1);
         } else {
             replaceAppInSlot(mainSlot, directShareApp);
@@ -8789,7 +8202,7 @@ public class MainActivity extends Activity {
     private void deliverDraggedImage(
             int targetSlot, File imageFile, String mimeType, Uri sourceUri) {
         if (activityDestroyed || imageFile == null || !imageFile.isFile()
-                || targetSlot < 0 || targetSlot >= MAX_WINDOWS) {
+                || targetSlot < 0 || targetSlot >= windowCapacity) {
             deleteImageDragFile(imageFile);
             return;
         }
@@ -8820,6 +8233,17 @@ public class MainActivity extends Activity {
             return;
         }
         EmbeddedAppHost host = embeddedHosts[targetSlot];
+        if (host instanceof WorkspaceTaskHost nativeHost) {
+            if (nativeHost.launchShare(share)) {
+                scheduleImageDragFileDeletion(imageFile);
+                if (targetSlot != activeMainSlot) switchMainSlot(targetSlot, true);
+            } else {
+                deleteImageDragFile(imageFile);
+                Toast.makeText(this, "「" + targetApp.label + "」分享页启动失败",
+                        Toast.LENGTH_SHORT).show();
+            }
+            return;
+        }
         if (!(host instanceof RootVirtualDisplayHost)) {
             Log.w(TAG, "Image share target has no root display host: "
                     + targetApp.packageName);
@@ -8846,7 +8270,7 @@ public class MainActivity extends Activity {
 
     private void armImageSharePromotion(
             int targetSlot, LauncherApp targetApp, ComponentName shareComponent) {
-        EmbeddedAppHost host = targetSlot >= 0 && targetSlot < MAX_WINDOWS
+        EmbeddedAppHost host = targetSlot >= 0 && targetSlot < windowCapacity
                 ? embeddedHosts[targetSlot] : null;
         if (targetApp == null || !(host instanceof RootVirtualDisplayHost)) {
             return;
@@ -8870,7 +8294,7 @@ public class MainActivity extends Activity {
                         ? null : pending.shareComponent.getClassName())) {
             return;
         }
-        if (pending.targetSlot < 0 || pending.targetSlot >= MAX_WINDOWS
+        if (pending.targetSlot < 0 || pending.targetSlot >= windowCapacity
                 || embeddedSlotClosing[pending.targetSlot]
                 || windowApps[pending.targetSlot] == null
                 || !TextUtils.equals(windowApps[pending.targetSlot].instanceKey(),
@@ -8883,7 +8307,7 @@ public class MainActivity extends Activity {
                 + pending.packageName + ", component=" + componentName
                 + ", initial=" + pending.shareComponent);
         if (pending.targetSlot != activeMainSlot) {
-            swapWithMain(pending.targetSlot);
+            promoteSlotToMain(pending.targetSlot);
         }
     }
 
@@ -8978,7 +8402,7 @@ public class MainActivity extends Activity {
             return false;
         }
         int sourceSlot = sourceHost.getSlot();
-        LauncherApp sourceApp = sourceSlot >= 0 && sourceSlot < MAX_WINDOWS
+        LauncherApp sourceApp = sourceSlot >= 0 && sourceSlot < windowCapacity
                 ? windowApps[sourceSlot] : null;
         if (sourceApp == null || !TextUtils.equals(sourceApp.packageName, sourcePackage)) {
             return false;
@@ -9154,7 +8578,7 @@ public class MainActivity extends Activity {
             return;
         }
         RoutedAppLaunch launch = pendingCrossAppRoutes.peekFirst();
-        LauncherApp currentSource = launch.sourceSlot >= 0 && launch.sourceSlot < MAX_WINDOWS
+        LauncherApp currentSource = launch.sourceSlot >= 0 && launch.sourceSlot < windowCapacity
                 ? windowApps[launch.sourceSlot] : null;
         if (currentSource != null
                 && TextUtils.equals(currentSource.packageName, launch.sourcePackage)
@@ -9200,7 +8624,7 @@ public class MainActivity extends Activity {
     private boolean launchRoutedImageShare(RoutedAppLaunch launch, int targetSlot) {
         if (launch == null || launch.sharedImageFile == null
                 || !launch.sharedImageFile.isFile()
-                || targetSlot < 0 || targetSlot >= MAX_WINDOWS) {
+                || targetSlot < 0 || targetSlot >= windowCapacity) {
             return false;
         }
         LauncherApp targetApp = windowApps[targetSlot];
@@ -9238,11 +8662,11 @@ public class MainActivity extends Activity {
     private boolean isCrossAppRouteUiBusy() {
         return isWindowAnimationRunning() || mainSlotSwitchPendingSlot >= 0
                 || mainContentReplacementPendingSlot >= 0 || pendingMainAppStartSlot >= 0
-                || pendingInternalSettingsSlot >= 0 || pendingDesktopHomeSlot >= 0;
+                || pendingInternalSettingsSlot >= 0;
     }
 
     private Intent consumeRoutedLaunchIntent(int slot, String packageName) {
-        if (slot < 0 || slot >= MAX_WINDOWS || TextUtils.isEmpty(packageName)) {
+        if (slot < 0 || slot >= windowCapacity || TextUtils.isEmpty(packageName)) {
             return null;
         }
         LauncherApp app = windowApps[slot];
@@ -9274,7 +8698,7 @@ public class MainActivity extends Activity {
         }
         if (isWindowAnimationRunning() || mainSlotSwitchPendingSlot >= 0
                 || mainContentReplacementPendingSlot >= 0 || pendingMainAppStartSlot >= 0
-                || pendingInternalSettingsSlot >= 0 || pendingDesktopHomeSlot >= 0) {
+                || pendingInternalSettingsSlot >= 0) {
             pendingBusyAddOrFocusApp = app;
             mainHandler.postDelayed(
                     retryPendingBusyAddOrFocusRunnable, CROSS_APP_ROUTE_RETRY_MS);
@@ -9293,16 +8717,15 @@ public class MainActivity extends Activity {
         }
         Log.i(TAG, "addOrFocusApp: app=" + app.componentKey()
                 + ", homeEntry=" + app.isHomeEntry()
-                + ", activeMain=" + activeMainSlot
-                + ", desktopHomeActive=" + isDesktopHomeSlot(activeMainSlot));
-        if (!hasRootAccessForAppLaunch()) {
-            Log.w(TAG, "addOrFocusApp blocked: no root access, app=" + app.componentKey());
-            showRootAuthorizationHintIfNeeded();
+                + ", activeMain=" + activeMainSlot);
+        if (workspaceTaskClient == null) {
+            showEmbeddingHintIfNeeded("Xposed 系统窗口服务不可用");
             return;
         }
+        workspaceTaskClient.retryIfDisconnected();
         if (isWindowAnimationRunning() || mainSlotSwitchPendingSlot >= 0
                 || mainContentReplacementPendingSlot >= 0 || pendingMainAppStartSlot >= 0
-                || pendingInternalSettingsSlot >= 0 || pendingDesktopHomeSlot >= 0) {
+                || pendingInternalSettingsSlot >= 0) {
             Log.i(TAG, "addOrFocusApp deferred: busy, app=" + app.componentKey());
             pendingBusyAddOrFocusApp = app;
             mainHandler.removeCallbacks(retryPendingBusyAddOrFocusRunnable);
@@ -9312,22 +8735,22 @@ public class MainActivity extends Activity {
         }
 
         refreshTopAppUsageAsync();
-        boolean replaceMainDesktopHome = isDesktopHomeSlot(activeMainSlot);
         boolean replaceMainSettings = isInternalSettingsSlot(activeMainSlot);
         int existingSlot = findSlot(app);
-        if (replaceMainDesktopHome) {
-            if (existingSlot >= 0 && embeddedSlotClosing[existingSlot]) {
-                Log.i(TAG, "addOrFocusApp blocked: existing slot closing, app="
-                        + app.componentKey() + ", slot=" + existingSlot);
-                return;
+        if (existingSlot < 0 && !app.isHomeEntry()
+                && !workspaceTaskClient.hasStartedDesktopLaunch(app)
+                && !routedLaunchIntents.containsKey(app.instanceKey())) {
+            // An adopted task can be labeled by its current page instead of its launcher activity.
+            existingSlot = findSlotHostingPackage(app.packageName, app.userHandle);
+        }
+        if (existingSlot >= 0 && !embeddedSlotClosing[existingSlot]) {
+            if (workspaceTaskClient.hasStartedDesktopLaunch(app)
+                    && embeddedHosts[existingSlot] instanceof WorkspaceTaskHost host) {
+                host.reuseSlotForDesktopLaunch(app);
+                syncEmbeddedSlot(existingSlot);
+            } else {
+                workspaceTaskClient.discardDesktopLaunch(app);
             }
-            if (existingSlot >= 0 && existingSlot != activeMainSlot) {
-                switchMainSlot(existingSlot, true);
-                return;
-            }
-            suppressEmbeddedStarts = false;
-            replaceDesktopHomeWithApp(app);
-            return;
         }
         if (replaceMainSettings) {
             if (existingSlot >= 0 && embeddedSlotClosing[existingSlot]) {
@@ -9373,15 +8796,23 @@ public class MainActivity extends Activity {
         suppressEmbeddedStarts = false;
         int emptySideSlot = findEmptySideSlot();
         boolean mainOccupied = windowApps[activeMainSlot] != null;
+        int desktop = workspaceDesktopSlot();
+        if (desktop >= 0 && mainOccupied && emptySideSlot < 0 && findEmptyInactiveMainSlot() < 0
+                && isWindowSlotEnabled(desktop)) {
+            if (isMainPaneSlot(desktop)) {
+                if (desktop == activeMainSlot || activateMainPane(desktop, false)) {
+                    replaceAppInSlot(desktop, app);
+                }
+            } else {
+                stageAppForMainDesktopReplacement(desktop, app);
+            }
+            return;
+        }
         int mainDesktopSlot = findDisplayedMainDesktopSlot();
         if (mainDesktopSlot >= 0 && mainDesktopSlot != activeMainSlot
                 && isMainPaneSlot(mainDesktopSlot)) {
             activateMainPane(mainDesktopSlot, false);
-            if (isDesktopHomeSlot(mainDesktopSlot)) {
-                replaceDesktopHomeWithApp(app);
-            } else {
-                replaceAppInSlot(mainDesktopSlot, app);
-            }
+            replaceAppInSlot(mainDesktopSlot, app);
             return;
         }
         int emptyMainSlot = findEmptyInactiveMainSlot();
@@ -9415,20 +8846,12 @@ public class MainActivity extends Activity {
                 stageAppForMainDesktopReplacement(placement.targetSlot, app);
                 break;
             case REPLACE_MAIN:
-                if (isDesktopHomeSlot(placement.targetSlot)
-                        && placement.targetSlot != activeMainSlot
-                        && sideSlotOrder.contains(placement.targetSlot)) {
-                    stageAppForMainDesktopReplacement(placement.targetSlot, app);
-                    return;
-                }
                 if (isMainPaneSlot(placement.targetSlot)
                         && placement.targetSlot != activeMainSlot
                         && !activateMainPane(placement.targetSlot, false)) {
                     return;
                 }
-                if (isDesktopHomeSlot(placement.targetSlot)) {
-                    replaceDesktopHomeWithApp(app);
-                } else if (isInternalSettingsSlot(placement.targetSlot)) {
+                if (isInternalSettingsSlot(placement.targetSlot)) {
                     replaceInternalSettingsWithApp(app, -1);
                 } else {
                     replaceAppInSlot(placement.targetSlot, app);
@@ -9448,7 +8871,7 @@ public class MainActivity extends Activity {
     }
 
     private void finishShelvedSlot(int slot, LauncherApp app) {
-        if (slot < 0 || slot >= MAX_WINDOWS || app == null
+        if (slot < 0 || slot >= windowCapacity || app == null
                 || windowApps[slot] == null || !app.isSameInstance(windowApps[slot])) {
             return;
         }
@@ -9479,21 +8902,18 @@ public class MainActivity extends Activity {
     }
 
     private void stageAppForMainPromotion(int slot, LauncherApp app) {
-        if (activityDestroyed || slot < 0 || slot >= MAX_WINDOWS || app == null
+        if (activityDestroyed || slot < 0 || slot >= windowCapacity || app == null
                 || slot == activeMainSlot || windowApps[slot] != null
-                || isDesktopHomeSlot(slot)
-                || embeddedSlotClosing[slot] || !sideSlotOrder.contains(slot)
+                || embeddedSlotClosing[slot]
+                || (!sideSlotOrder.contains(slot) && !(app.isHomeEntry() && isMainPaneSlot(slot)))
                 || isWindowAnimationRunning() || mainSlotSwitchPendingSlot >= 0
                 || mainContentReplacementPendingSlot >= 0
-                || pendingMainAppStartSlot >= 0 || pendingInternalSettingsSlot >= 0
-                || pendingDesktopHomeSlot >= 0) {
+                || pendingMainAppStartSlot >= 0 || pendingInternalSettingsSlot >= 0) {
             Log.i(TAG, "stageAppForMainPromotion rejected: slot=" + slot
                     + ", app=" + (app == null ? "null" : app.componentKey())
-                    + ", occupied=" + (slot >= 0 && slot < MAX_WINDOWS
+                    + ", occupied=" + (slot >= 0 && slot < windowCapacity
                             && windowApps[slot] != null)
-                    + ", isDesktop=" + (slot >= 0 && slot < MAX_WINDOWS
-                            && isDesktopHomeSlot(slot))
-                    + ", closing=" + (slot >= 0 && slot < MAX_WINDOWS
+                    + ", closing=" + (slot >= 0 && slot < windowCapacity
                             && embeddedSlotClosing[slot])
                     + ", inSideOrder=" + sideSlotOrder.contains(slot)
                     + ", animRunning=" + isWindowAnimationRunning()
@@ -9504,6 +8924,17 @@ public class MainActivity extends Activity {
         }
         pendingMainAppStartSlot = slot;
         pendingMainAppStart = app;
+        if (embeddedHosts[slot] instanceof WorkspaceTaskHost) {
+            // Keep the current main pane visible until the new task has bound to its side slot.
+            startAppInSlot(slot, app, false, false);
+            mainHandler.postDelayed(() -> {
+                if (pendingMainAppStartSlot == slot && pendingMainAppStart == app) {
+                    clearPendingMainAppStart(slot);
+                    scheduleDeferredWindowSwitchWorkFlush();
+                }
+            }, 8_000L);
+            return;
+        }
         embeddedSyncGenerations[slot]++;
         windowViews[slot].setLiveAppVisible(false);
         switchMainSlot(slot, true);
@@ -9523,10 +8954,6 @@ public class MainActivity extends Activity {
         }
         LauncherApp app = pendingMainAppStart;
         clearPendingMainAppStart(slot);
-        if (isDesktopHomeSlot(slot)) {
-            replaceDesktopHomeWithApp(app);
-            return;
-        }
         LauncherApp currentApp = windowApps[slot];
         if (currentApp != null && currentApp.isHomeEntry()) {
             replaceAppInSlot(slot, app);
@@ -9536,18 +8963,17 @@ public class MainActivity extends Activity {
     }
 
     private void stageAppForMainDesktopReplacement(int slot, LauncherApp app) {
-        if (activityDestroyed || slot < 0 || slot >= MAX_WINDOWS || app == null
+        if (activityDestroyed || slot < 0 || slot >= windowCapacity || app == null
                 || slot == activeMainSlot || !isDisplayedMainDesktopSlot(slot)
                 || embeddedSlotClosing[slot]
                 || !sideSlotOrder.contains(slot) || isWindowAnimationRunning()
                 || mainSlotSwitchPendingSlot >= 0 || mainContentReplacementPendingSlot >= 0
-                || pendingMainAppStartSlot >= 0 || pendingInternalSettingsSlot >= 0
-                || pendingDesktopHomeSlot >= 0) {
+                || pendingMainAppStartSlot >= 0 || pendingInternalSettingsSlot >= 0) {
             Log.i(TAG, "stageAppForMainDesktopReplacement rejected: slot=" + slot
                     + ", app=" + (app == null ? "null" : app.componentKey())
-                    + ", isDesktop=" + (slot >= 0 && slot < MAX_WINDOWS
+                    + ", isDesktop=" + (slot >= 0 && slot < windowCapacity
                             && isDisplayedMainDesktopSlot(slot))
-                    + ", closing=" + (slot >= 0 && slot < MAX_WINDOWS
+                    + ", closing=" + (slot >= 0 && slot < windowCapacity
                             && embeddedSlotClosing[slot])
                     + ", inSideOrder=" + sideSlotOrder.contains(slot)
                     + ", animRunning=" + isWindowAnimationRunning()
@@ -9559,9 +8985,6 @@ public class MainActivity extends Activity {
         pendingMainAppStartSlot = slot;
         pendingMainAppStart = app;
         embeddedSyncGenerations[slot]++;
-        if (isDesktopHomeSlot(slot)) {
-            windowViews[slot].setLiveAppVisible(false);
-        }
         scheduleStagedPromotionWatchdog(slot);
         switchMainSlot(slot, true);
     }
@@ -9576,12 +8999,11 @@ public class MainActivity extends Activity {
 
     private void stageInternalSettingsForMainPromotion(int slot) {
         if (activityDestroyed || settingsPanelController == null || slot < 0
-                || slot >= MAX_WINDOWS || slot == activeMainSlot || windowApps[slot] != null
+                || slot >= windowCapacity || slot == activeMainSlot || windowApps[slot] != null
                 || embeddedSlotClosing[slot] || !sideSlotOrder.contains(slot)
                 || isWindowAnimationRunning() || mainSlotSwitchPendingSlot >= 0
                 || mainContentReplacementPendingSlot >= 0
-                || pendingMainAppStartSlot >= 0 || pendingInternalSettingsSlot >= 0
-                || pendingDesktopHomeSlot >= 0) {
+                || pendingMainAppStartSlot >= 0 || pendingInternalSettingsSlot >= 0) {
             return;
         }
         pendingInternalSettingsSlot = slot;
@@ -9614,17 +9036,13 @@ public class MainActivity extends Activity {
         if (slot == pendingInternalSettingsSlot) {
             pendingInternalSettingsSlot = -1;
         }
-        if (slot == pendingDesktopHomeSlot) {
-            pendingDesktopHomeSlot = -1;
-        }
     }
 
     private void startAppInSlot(int slot, LauncherApp app, boolean animateAppearance,
                                 boolean fadeIn) {
-        if (activityDestroyed || slot < 0 || slot >= MAX_WINDOWS || app == null) {
+        if (activityDestroyed || slot < 0 || slot >= windowCapacity || app == null) {
             return;
         }
-        windowViews[slot].hideDesktopHome();
         windowApps[slot] = app;
         renderWindows();
         syncEmbeddedSlot(slot);
@@ -9634,7 +9052,7 @@ public class MainActivity extends Activity {
     }
 
     private void replaceAppInSlot(int slot, LauncherApp replacementApp) {
-        if (activityDestroyed || slot < 0 || slot >= MAX_WINDOWS || replacementApp == null
+        if (activityDestroyed || slot < 0 || slot >= windowCapacity || replacementApp == null
                 || embeddedSlotClosing[slot]) {
             return;
         }
@@ -9663,7 +9081,7 @@ public class MainActivity extends Activity {
         windowViews[slot].setLiveAppVisible(false);
 
         Runnable onClosed = () -> mainHandler.post(() -> {
-            if (activityDestroyed || slot < 0 || slot >= MAX_WINDOWS
+            if (activityDestroyed || slot < 0 || slot >= windowCapacity
                     || embeddedHosts[slot] != previousHost
                     || windowApps[slot] != previousApp) {
                 return;
@@ -9737,48 +9155,8 @@ public class MainActivity extends Activity {
                 + replacementApp.packageName + ", slot=" + slot);
     }
 
-    private void replaceDesktopHomeWithApp(LauncherApp app) {
-        int slot = activeMainSlot;
-        OneStepWindowView windowView = windowViews[slot];
-        if (windowView == null || !isDesktopHomeSlot(slot)) {
-            startAppInSlot(slot, app);
-            return;
-        }
-
-        final int replacementGeneration = ++mainContentReplacementGeneration;
-        mainContentReplacementPendingSlot = slot;
-        scheduleContentReplacementWatchdog(slot, replacementGeneration);
-        windowView.animate().cancel();
-        windowView.setScaleX(1f);
-        windowView.setScaleY(1f);
-        windowView.setTranslationX(0f);
-        windowView.setTranslationY(0f);
-        windowView.animate()
-                .alpha(0f)
-                .setDuration(MAIN_APP_REPLACE_FADE_OUT_MS)
-                .setInterpolator(new AccelerateDecelerateInterpolator())
-                .withEndAction(() -> {
-                    if (replacementGeneration != mainContentReplacementGeneration) {
-                        return;
-                    }
-                    mainContentReplacementPendingSlot = -1;
-                    if (activityDestroyed || slot != activeMainSlot
-                            || !isDesktopHomeSlot(slot)) {
-                        windowView.setAlpha(1f);
-                        return;
-                    }
-                    windowView.hideDesktopHome();
-                    startAppInSlot(slot, app, true, true);
-                })
-                .start();
-    }
-
     private void replaceMainWithInternalSettings() {
         int slot = activeMainSlot;
-        if (isDesktopHomeSlot(slot)) {
-            replaceDesktopHomeWithInternalSettings();
-            return;
-        }
         LauncherApp previousApp = windowApps[slot];
         EmbeddedAppHost previousHost = embeddedHosts[slot];
         OneStepWindowView windowView = windowViews[slot];
@@ -9829,42 +9207,6 @@ public class MainActivity extends Activity {
                 .start();
     }
 
-    private void replaceDesktopHomeWithInternalSettings() {
-        int slot = activeMainSlot;
-        OneStepWindowView windowView = windowViews[slot];
-        if (windowView == null || !isDesktopHomeSlot(slot)) {
-            return;
-        }
-
-        final int replacementGeneration = ++mainContentReplacementGeneration;
-        mainContentReplacementPendingSlot = slot;
-        scheduleContentReplacementWatchdog(slot, replacementGeneration);
-        windowView.animate().cancel();
-        windowView.setScaleX(1f);
-        windowView.setScaleY(1f);
-        windowView.setTranslationX(0f);
-        windowView.setTranslationY(0f);
-        windowView.animate()
-                .alpha(0f)
-                .setDuration(MAIN_APP_REPLACE_FADE_OUT_MS)
-                .setInterpolator(new AccelerateDecelerateInterpolator())
-                .withEndAction(() -> {
-                    if (replacementGeneration != mainContentReplacementGeneration) {
-                        return;
-                    }
-                    mainContentReplacementPendingSlot = -1;
-                    if (activityDestroyed || slot != activeMainSlot
-                            || !isDesktopHomeSlot(slot)) {
-                        windowView.setAlpha(1f);
-                        return;
-                    }
-                    windowView.hideDesktopHome();
-                    settingsPanelController.showInWindow(windowView);
-                    animateInternalSettingsAppear(slot);
-                })
-                .start();
-    }
-
     private void replaceInternalSettingsWithApp(LauncherApp app, int existingSlot) {
         int slot = activeMainSlot;
         OneStepWindowView windowView = windowViews[slot];
@@ -9899,7 +9241,7 @@ public class MainActivity extends Activity {
                     hideInternalSettingsPage();
                     windowView.setAlpha(1f);
                     if (existingSlot >= 0 && existingSlot != slot
-                            && existingSlot < MAX_WINDOWS
+                            && existingSlot < windowCapacity
                             && windowApps[existingSlot] != null
                             && !embeddedSlotClosing[existingSlot]) {
                         switchMainSlot(existingSlot, true);
@@ -9918,16 +9260,13 @@ public class MainActivity extends Activity {
     }
 
     private void animateInternalSettingsAppear(int slot) {
+        if (shouldExpandWorkspaceSettings()) applyWindowLayout(false);
         animateWindowContentAppear(slot, true, () -> isInternalSettingsSlot(slot));
-    }
-
-    private void animateDesktopHomeAppear(int slot) {
-        animateWindowContentAppear(slot, true, () -> isDesktopHomeSlot(slot));
     }
 
     private void animateWindowContentAppear(int slot, boolean fadeIn,
                                             BooleanSupplier stillCurrent) {
-        if (slot < 0 || slot >= MAX_WINDOWS || !isWindowSlotEnabled(slot)
+        if (slot < 0 || slot >= windowCapacity || !isWindowSlotEnabled(slot)
                 || !stillCurrent.getAsBoolean()) {
             return;
         }
@@ -9978,7 +9317,7 @@ public class MainActivity extends Activity {
             workspace.removeCallbacks(refreshAllEmbeddedSlotLayoutsRunnable);
         }
         removeEmbeddedLayoutRefreshPreDrawListener();
-        for (int slot = 0; slot < MAX_WINDOWS; slot++) {
+        for (int slot = 0; slot < windowCapacity; slot++) {
             if (windowViews[slot] == null || embeddedSlotClosing[slot]) {
                 continue;
             }
@@ -10081,36 +9420,99 @@ public class MainActivity extends Activity {
         if (handleOverlayBack()) {
             return;
         }
-        sendBackToActiveMainHost();
+        dispatchHostedBack();
     }
 
     private void handleSystemBack() {
         if (handleOverlayBack()) {
             return;
         }
-        if (sendBackToActiveMainHost()) {
-            return;
+        if (!dispatchHostedBack()) {
+            moveTaskToBack(true);
         }
-        Log.i(TAG, "Consume root launcher back");
     }
 
-    private boolean sendBackToActiveMainHost() {
-        if (activeMainSlot < 0 || activeMainSlot >= MAX_WINDOWS
-                || windowApps[activeMainSlot] == null) {
-            return false;
+    private void setWorkspaceNavigationActive(boolean active) {
+        if (!active) {
+            finishNativeContentDrag();
+            if (hyperDragDropSessionActive) endHyperDragDropSession();
         }
-        EmbeddedAppHost host = embeddedHosts[activeMainSlot];
-        if (host == null) {
-            return false;
-        }
-        host.sendBack();
+        WorkspaceTaskClient client = workspaceTaskClient;
+        WorkspaceHostedTaskProvider.setWorkspaceActive(getTaskId(), active ? client : null);
+        if (client != null) client.setNavigationActive(active);
+    }
+
+    private boolean dispatchHostedBack() {
+        if (workspaceTaskHandoffPending || exitOneStepPending) return true;
+        if (!multiWindowMode) return false;
+        if (workspaceTaskClient != null) workspaceTaskClient.dispatchBack();
         return true;
     }
 
+    private void onWorkspaceTaskReady(WorkspaceTaskHost host) {
+        int slot = host.layoutSlot();
+        if (activityDestroyed || exitOneStepPending || !multiWindowMode || embeddedHosts[slot] != host) return;
+        UserHandle chosenProfile = host.takeResolvedLaunchProfile();
+        LauncherApp requested = windowApps[slot];
+        if (chosenProfile != null && requested != null && !chosenProfile.equals(requested.userHandle)) {
+            LauncherApp selected = describeWorkspaceTask(requested.componentName, chosenProfile, false);
+            if (isPendingMainAppStartSlot(slot) && pendingMainAppStart.isSameInstance(requested)) {
+                pendingMainAppStart = selected;
+            }
+            windowApps[slot] = selected;
+            host.updateBoundApp(selected);
+            windowViews[slot].bind(selected, slot);
+        }
+        if (!isPendingMainAppStartSlot(slot) || !pendingMainAppStart.isSameInstance(windowApps[slot])) return;
+        clearPendingMainAppStart(slot);
+        switchMainSlot(slot, true);
+        scheduleDeferredWindowSwitchWorkFlush();
+    }
+
+    private void onWorkspaceDesktopLaunch(WorkspaceTaskClient.DesktopLaunch launch) {
+        if (activityDestroyed || exitOneStepPending || workspaceBackgroundReturnPending || !multiWindowMode) return;
+        if (launch.taskId() != WorkspaceWindowProtocol.NO_TASK) {
+            for (int slot = 0; slot < embeddedHosts.length; slot++) {
+                if (embeddedHosts[slot] instanceof WorkspaceTaskHost host && host.taskId() == launch.taskId()
+                        && !embeddedSlotClosing[slot] && windowApps[slot] != null) {
+                    if (slot != activeMainSlot) switchMainSlot(slot, true);
+                    return;
+                }
+            }
+        }
+        if (launch.component() != null) {
+            addOrFocusApp(describeWorkspaceTask(launch.component(), launch.user(), false));
+        }
+    }
+
+    private void onWorkspaceTaskEnded(WorkspaceTaskHost host) {
+        int slot = host.layoutSlot();
+        if (activityDestroyed || exitOneStepPending || workspaceBackgroundReturnPending
+                || slot < 0 || slot >= windowCapacity || embeddedHosts[slot] != host || embeddedSlotClosing[slot]) {
+            return;
+        }
+        LauncherApp ended = windowApps[slot];
+        if (ended == null) return;
+        if (isPendingMainAppStartSlot(slot)) {
+            clearPendingMainAppStart(slot);
+            scheduleDeferredWindowSwitchWorkFlush();
+        }
+        clearExitedHostedAppSlot(slot, ended);
+        if (!multiWindowMode) return;
+        if (host.hasError()) {
+            showEmbeddingHintIfNeeded(host.getUnavailableReason());
+            if (ended.isHomeEntry()) return;
+        }
+        int desktop = ensureWorkspaceDesktop();
+        if (desktop >= 0 && slot == activeMainSlot && desktop != slot) {
+            switchMainSlot(desktop, false);
+        }
+    }
+
     private void onHostedAppExitedAfterBack(
-            int slot, LauncherApp exitedApp, Runnable afterDesktopTakeover) {
+            int slot, LauncherApp exitedApp) {
         if (activityDestroyed || exitedApp == null || exitedApp.isHomeEntry()
-                || slot < 0 || slot >= MAX_WINDOWS || slot != activeMainSlot
+                || slot < 0 || slot >= windowCapacity || slot != activeMainSlot
                 || embeddedSlotClosing[slot]) {
             return;
         }
@@ -10118,212 +9520,12 @@ public class MainActivity extends Activity {
         if (currentApp == null || !exitedApp.isSameInstance(currentApp)) {
             return;
         }
-        LauncherApp primaryDesktop = resolveBuiltInDesktopApp();
-        int existingPrimaryDesktopSlot = primaryDesktop == null
-                ? -1 : findSlotByComponent(primaryDesktop.componentName);
-        final int takeoverGeneration = ++desktopTakeoverGeneration;
-        desktopHomeRequestPending = false;
         suppressEmbeddedStarts = false;
-
-        if (existingPrimaryDesktopSlot >= 0
-                && existingPrimaryDesktopSlot != slot
-                && !embeddedSlotClosing[existingPrimaryDesktopSlot]) {
-            EmbeddedAppHost desktopHost = embeddedHosts[existingPrimaryDesktopSlot];
-            if (desktopHost instanceof RootVirtualDisplayHost) {
-                RootVirtualDisplayHost rootDesktopHost =
-                        (RootVirtualDisplayHost) desktopHost;
-                if (rootDesktopHost.hasResolvedHostedTask(primaryDesktop)) {
-                    promoteExistingPrimaryDesktopAfterExit(
-                            takeoverGeneration, slot, exitedApp, primaryDesktop,
-                            existingPrimaryDesktopSlot, afterDesktopTakeover);
-                } else {
-                    final int desktopSlot = existingPrimaryDesktopSlot;
-                    rootDesktopHost.validateHostedTaskVisible(primaryDesktop,
-                            visible -> finishPrimaryDesktopValidationAfterExit(
-                                    takeoverGeneration, slot, exitedApp, primaryDesktop,
-                                    desktopSlot, afterDesktopTakeover, visible));
-                }
-            } else {
-                promoteExistingPrimaryDesktopAfterExit(
-                        takeoverGeneration, slot, exitedApp, primaryDesktop,
-                        existingPrimaryDesktopSlot, afterDesktopTakeover);
-            }
-            return;
-        }
-        startPrimaryDesktopAfterExit(
-                takeoverGeneration, slot, exitedApp, primaryDesktop,
-                afterDesktopTakeover);
-    }
-
-    private void finishPrimaryDesktopValidationAfterExit(
-            int generation, int exitedSlot, LauncherApp exitedApp,
-            LauncherApp primaryDesktop, int desktopSlot,
-            Runnable afterDesktopTakeover, boolean visible) {
-        if (!isCurrentDesktopTakeover(generation, exitedSlot, exitedApp)) {
-            return;
-        }
-        if (visible) {
-            promoteExistingPrimaryDesktopAfterExit(
-                    generation, exitedSlot, exitedApp, primaryDesktop,
-                    desktopSlot, afterDesktopTakeover);
-            return;
-        }
-        Log.w(TAG, "Discard stale built-in desktop slot before app exit takeover: slot="
-                + desktopSlot + ", component="
-                + primaryDesktop.componentName.flattenToShortString());
-        clearStalePrimaryDesktopSlot(desktopSlot, primaryDesktop);
-        startPrimaryDesktopAfterExit(
-                generation, exitedSlot, exitedApp, primaryDesktop,
-                afterDesktopTakeover);
-    }
-
-    private void promoteExistingPrimaryDesktopAfterExit(
-            int generation, int exitedSlot, LauncherApp exitedApp,
-            LauncherApp primaryDesktop, int desktopSlot,
-            Runnable afterDesktopTakeover) {
-        if (!isCurrentDesktopTakeover(generation, exitedSlot, exitedApp)
-                || desktopSlot < 0 || desktopSlot >= MAX_WINDOWS
-                || embeddedSlotClosing[desktopSlot]) {
-            return;
-        }
-        LauncherApp desktopApp = windowApps[desktopSlot];
-        if (desktopApp == null
-                || !primaryDesktop.componentName.equals(desktopApp.componentName)) {
-            startPrimaryDesktopAfterExit(
-                    generation, exitedSlot, exitedApp, primaryDesktop,
-                    afterDesktopTakeover);
-            return;
-        }
-        Log.i(TAG, "Move verified built-in desktop main interface to main slot after app "
-                + "exited: desktopSlot=" + desktopSlot
-                + ", exitedSlot=" + exitedSlot + ", app=" + exitedApp.packageName);
-        switchMainSlot(desktopSlot, true);
-        mainHandler.post(() -> finishExitedSlotCleanupAfterDesktopPromotion(
-                generation, exitedSlot, exitedApp, primaryDesktop, desktopSlot,
-                afterDesktopTakeover, 0));
-    }
-
-    private void startPrimaryDesktopAfterExit(
-            int generation, int slot, LauncherApp exitedApp,
-            LauncherApp primaryDesktop, Runnable afterDesktopTakeover) {
-        if (!isCurrentDesktopTakeover(generation, slot, exitedApp)) {
-            return;
-        }
         clearExitedHostedAppSlot(slot, exitedApp);
-        if (primaryDesktop != null) {
-            Log.i(TAG, "Start built-in desktop main interface in exited main slot: slot=" + slot
-                    + ", app=" + exitedApp.packageName
-                    + ", desktop=" + primaryDesktop.componentName.flattenToShortString());
-            startAppInSlot(slot, primaryDesktop, false, true);
-            if (afterDesktopTakeover != null) {
-                EmbeddedAppHost host = embeddedHosts[slot];
-                if (host instanceof RootVirtualDisplayHost) {
-                    ((RootVirtualDisplayHost) host).runAfterHostedTaskVisible(
-                            primaryDesktop, afterDesktopTakeover);
-                } else {
-                    mainHandler.post(afterDesktopTakeover);
-                }
-            }
-            return;
-        }
-
-        Log.w(TAG, "No system desktop main activity is available after app exited; use OneStep "
-                + "desktop fallback");
-        requestDesktopHomeInMain();
-        if (afterDesktopTakeover != null) {
-            mainHandler.post(afterDesktopTakeover);
-        }
-    }
-
-    private boolean isCurrentDesktopTakeover(
-            int generation, int slot, LauncherApp exitedApp) {
-        if (generation != desktopTakeoverGeneration || activityDestroyed
-                || slot < 0 || slot >= MAX_WINDOWS || slot != activeMainSlot
-                || embeddedSlotClosing[slot]) {
-            return false;
-        }
-        LauncherApp currentApp = windowApps[slot];
-        return currentApp != null && exitedApp != null
-                && exitedApp.isSameInstance(currentApp);
-    }
-
-    private void clearStalePrimaryDesktopSlot(int slot, LauncherApp primaryDesktop) {
-        if (slot < 0 || slot >= MAX_WINDOWS || primaryDesktop == null) {
-            return;
-        }
-        LauncherApp currentApp = windowApps[slot];
-        if (currentApp == null
-                || !primaryDesktop.componentName.equals(currentApp.componentName)) {
-            return;
-        }
-        EmbeddedAppHost host = embeddedHosts[slot];
-        if (host instanceof RootVirtualDisplayHost) {
-            ((RootVirtualDisplayHost) host).concealHostedSurfaceForDesktopTakeover(currentApp);
-        }
-        embeddedSyncGenerations[slot]++;
-        windowApps[slot] = null;
-        clearHostedAppRevealState(slot);
-        windowViews[slot].setLiveAppVisible(false);
-        renderWindows();
-    }
-
-    private void finishExitedSlotCleanupAfterDesktopPromotion(
-            int generation, int exitedSlot, LauncherApp exitedApp, LauncherApp primaryDesktop,
-            int desktopSlot, Runnable afterDesktopTakeover, int attempt) {
-        if (generation != desktopTakeoverGeneration || activityDestroyed
-                || exitedSlot < 0 || exitedSlot >= MAX_WINDOWS
-                || desktopSlot < 0 || desktopSlot >= MAX_WINDOWS) {
-            return;
-        }
-        LauncherApp currentExitedSlotApp = windowApps[exitedSlot];
-        if (currentExitedSlotApp == null
-                || !exitedApp.isSameInstance(currentExitedSlotApp)) {
-            return;
-        }
-        if (activeMainSlot == desktopSlot && !isWindowAnimationRunning()) {
-            clearExitedHostedAppSlot(exitedSlot, exitedApp);
-            if (afterDesktopTakeover != null) {
-                afterDesktopTakeover.run();
-            }
-            return;
-        }
-        LauncherApp desktopApp = windowApps[desktopSlot];
-        if (primaryDesktop == null || desktopApp == null
-                || !primaryDesktop.componentName.equals(desktopApp.componentName)
-                || embeddedSlotClosing[desktopSlot]) {
-            Log.w(TAG, "Verified primary desktop slot disappeared during promotion: slot="
-                    + desktopSlot);
-            startPrimaryDesktopAfterExit(
-                    generation, exitedSlot, exitedApp,
-                    primaryDesktop, afterDesktopTakeover);
-            return;
-        }
-
-        boolean animationRunning = isWindowAnimationRunning();
-        if (!animationRunning && activeMainSlot != desktopSlot) {
-            boolean staleCompletedSwitchPending = mainSlotSwitchPendingSlot == activeMainSlot
-                    && mainSlotSwitchPendingOldSlot != activeMainSlot;
-            if (staleCompletedSwitchPending) {
-                Log.w(TAG, "Clear completed main-slot focus pending before desktop promotion: "
-                        + "pending=" + mainSlotSwitchPendingSlot
-                        + ", old=" + mainSlotSwitchPendingOldSlot
-                        + ", desktop=" + desktopSlot);
-                clearPendingMainSlotSwitch();
-            }
-            if (mainSlotSwitchPendingSlot < 0 && mainContentReplacementPendingSlot < 0) {
-                Log.i(TAG, "Retry verified primary desktop promotion: desktopSlot="
-                        + desktopSlot + ", exitedSlot=" + exitedSlot
-                        + ", attempt=" + attempt);
-                switchMainSlot(desktopSlot, true);
-            }
-        }
-        mainHandler.postDelayed(() -> finishExitedSlotCleanupAfterDesktopPromotion(
-                generation, exitedSlot, exitedApp, primaryDesktop, desktopSlot,
-                afterDesktopTakeover, attempt + 1), 32L);
     }
 
     private void clearExitedHostedAppSlot(int slot, LauncherApp exitedApp) {
-        if (slot < 0 || slot >= MAX_WINDOWS || exitedApp == null) {
+        if (slot < 0 || slot >= windowCapacity || exitedApp == null) {
             return;
         }
         LauncherApp currentApp = windowApps[slot];
@@ -10345,7 +9547,7 @@ public class MainActivity extends Activity {
         suspendEmbeddedStartsForFullscreen();
         mainSlotSwitchGeneration++;
         clearPendingMainSlotSwitch();
-        for (int slot = 0; slot < MAX_WINDOWS; slot++) {
+        for (int slot = 0; slot < windowCapacity; slot++) {
             if (windowApps[slot] == null || embeddedHosts[slot] == null) {
                 continue;
             }
@@ -10368,7 +9570,12 @@ public class MainActivity extends Activity {
     }
 
     private boolean handleOverlayBack() {
-        if (isInternalSettingsVisible()) {
+        if (legacyPanelShown) {
+            hideLegacyPanel();
+            return true;
+        }
+        if (isInternalSettingsSlot(activeMainSlot)) {
+            if (settingsPanelController.dismissKeyboard()) return true;
             hideInternalSettingsPage();
             return true;
         }
@@ -10418,78 +9625,35 @@ public class MainActivity extends Activity {
     }
 
     private void swapWithMain(int slot) {
-        if (slot < 0 || slot >= MAX_WINDOWS || slot == activeMainSlot
-                || (windowApps[slot] == null && !isInternalSettingsSlot(slot)
-                && !isDesktopHomeSlot(slot))
-                || embeddedSlotClosing[slot]) {
+        if (!hasSwappableWindowContent(slot) || !hasSwappableWindowContent(getMiddleMainSlot())) {
             return;
         }
-        if (isMainPaneSlot(slot)) {
-            activateMainPane(slot, true);
+        promoteSlotToMain(slot);
+    }
+
+    private void promoteSlotToMain(int slot) {
+        if (slot < 0 || slot >= windowCapacity || slot == activeMainSlot
+                || embeddedSlotClosing[slot] || !hasWindowContent(slot)) {
             return;
         }
-        if (dualMainLayout) {
-            int middleMainSlot = getMiddleMainSlot();
-            if (middleMainSlot < 0 || !activateMainPane(middleMainSlot, false)) {
-                return;
-            }
+        if (!isMainPaneSlot(slot)) {
+            if (!multiWindowMode || workspaceTaskHandoffPending || !isWindowSlotEnabled(slot)
+                    || isCrossAppRouteUiBusy()) return;
+            if (dualMainLayout && !activateMainPane(getMiddleMainSlot(), false)) return;
+            switchMainSlot(slot, true);
+            return;
         }
-        switchMainSlot(slot, true);
+        activateMainPane(slot, true);
     }
 
-    private void handleSideSlotClick(int slot) {
-        dumpSlotState("sideClick slot=" + slot);
-        boolean emptySideSlot = slot >= 0 && slot < MAX_WINDOWS
-                && !isMainPaneSlot(slot) && isWindowSlotEnabled(slot)
-                && !hasWindowContent(slot) && !embeddedSlotClosing[slot];
-        LauncherApp mainApp = activeMainSlot >= 0 && activeMainSlot < MAX_WINDOWS
-                ? windowApps[activeMainSlot] : null;
-        boolean interactionBlocked = activityDestroyed || suppressEmbeddedStarts
-                || exitOneStepPending || isCrossAppRouteUiBusy();
-        EmptySideSlotClickPolicy.Action action = EmptySideSlotClickPolicy.decide(
-                emptySideSlot, findDisplayedMainDesktopSlot() >= 0,
-                mainApp != null && !mainApp.isHomeEntry(), interactionBlocked);
-        switch (action) {
-            case SHOW_DESKTOP_ALREADY_DISPLAYED:
-                Toast.makeText(this, "当前已显示内置桌面", Toast.LENGTH_SHORT).show();
-                return;
-            case SHOW_DESKTOP_AND_PROMOTE:
-                showBuiltInDesktopInEmptySideSlot(slot);
-                return;
-            case IGNORE:
-            default:
-                swapWithMain(slot);
-        }
-    }
-
-    private void showBuiltInDesktopInEmptySideSlot(int slot) {
-        if (dualMainLayout) {
-            int middleMainSlot = getMiddleMainSlot();
-            if (middleMainSlot < 0 || !activateMainPane(middleMainSlot, false)) {
-                return;
-            }
-        }
-        LauncherApp desktopApp = resolveBuiltInDesktopApp();
-        if (desktopApp != null) {
-            stageAppForMainPromotion(slot, desktopApp);
-        } else {
-            stageDesktopHomeForMainPromotion(slot);
-        }
+    private boolean canDismissSideWindow(int slot) {
+        return slot >= 0 && slot < windowCapacity && !isMainPaneSlot(slot)
+                && (isInternalSettingsSlot(slot)
+                || (!experimental.allWindowsTouch() && windowApps[slot] != null && !windowApps[slot].isHomeEntry()));
     }
 
     private void dismissSideWindow(int slot) {
-        dismissAppWindow(slot, false, null);
-    }
-
-    private void dismissDisplayedBuiltInDesktop(
-            int slot, LauncherApp desktopApp, Runnable completion) {
-        if (slot < 0 || slot >= MAX_WINDOWS || desktopApp == null
-                || windowApps[slot] == null
-                || !desktopApp.isSameInstance(windowApps[slot])) {
-            mainHandler.post(completion);
-            return;
-        }
-        dismissAppWindow(slot, true, completion);
+        if (canDismissSideWindow(slot)) dismissAppWindow(slot, false, null);
     }
 
     private void dismissAppWindow(int slot, boolean allowMainPane, Runnable completion) {
@@ -10504,20 +9668,15 @@ public class MainActivity extends Activity {
                     .append(':').append(callerFrames[i].getLineNumber());
         }
         Log.i(TAG, "dismissAppWindow: slot=" + slot + ", allowMainPane=" + allowMainPane
-                + ", app=" + (slot >= 0 && slot < MAX_WINDOWS && windowApps[slot] != null
+                + ", app=" + (slot >= 0 && slot < windowCapacity && windowApps[slot] != null
                 ? windowApps[slot].packageName : "-")
                 + ", callers=" + caller);
-        if (slot < 0 || slot >= MAX_WINDOWS || (!allowMainPane && isMainPaneSlot(slot))
-                || (windowApps[slot] == null && !isInternalSettingsSlot(slot)
-                && !isDesktopHomeSlot(slot))
+        if (slot < 0 || slot >= windowCapacity || (!allowMainPane && isMainPaneSlot(slot))
+                || (windowApps[slot] == null && !isInternalSettingsSlot(slot))
                 || embeddedSlotClosing[slot]) {
             if (completion != null) {
                 mainHandler.post(completion);
             }
-            return;
-        }
-        if (isDesktopHomeSlot(slot)) {
-            dismissDesktopHomeSideWindow(slot);
             return;
         }
         if (isInternalSettingsSlot(slot)) {
@@ -10543,8 +9702,8 @@ public class MainActivity extends Activity {
                 .alpha(0.18f)
                 .setDuration(SIDE_DISMISS_SETTLE_MS)
                 .setInterpolator(new AccelerateDecelerateInterpolator());
-        if (verticalWindowLayout) {
-            animator.translationY(windowView.getHeight() + dp(24));
+        if (isDismissSwipeVertical()) {
+            animator.translationY(direction * (windowView.getHeight() + dp(24)));
         } else {
             animator.translationX(direction * (windowView.getWidth() + dp(24)));
         }
@@ -10561,8 +9720,8 @@ public class MainActivity extends Activity {
                 .alpha(0.18f)
                 .setDuration(SIDE_DISMISS_SETTLE_MS)
                 .setInterpolator(new AccelerateDecelerateInterpolator());
-        if (verticalWindowLayout) {
-            animator.translationY(windowView.getHeight() + dp(24));
+        if (isDismissSwipeVertical()) {
+            animator.translationY(direction * (windowView.getHeight() + dp(24)));
         } else {
             animator.translationX(direction * (windowView.getWidth() + dp(24)));
         }
@@ -10571,33 +9730,6 @@ public class MainActivity extends Activity {
                 return;
             }
             hideInternalSettingsPage();
-            windowView.setTranslationX(0f);
-            windowView.setTranslationY(0f);
-            windowView.setScaleX(1f);
-            windowView.setScaleY(1f);
-            windowView.setAlpha(1f);
-            renderWindows();
-        }).start();
-    }
-
-    private void dismissDesktopHomeSideWindow(int slot) {
-        OneStepWindowView windowView = windowViews[slot];
-        int direction = getSideDismissDirection();
-        windowView.animate().cancel();
-        ViewPropertyAnimator animator = windowView.animate()
-                .alpha(0.18f)
-                .setDuration(SIDE_DISMISS_SETTLE_MS)
-                .setInterpolator(new AccelerateDecelerateInterpolator());
-        if (verticalWindowLayout) {
-            animator.translationY(windowView.getHeight() + dp(24));
-        } else {
-            animator.translationX(direction * (windowView.getWidth() + dp(24)));
-        }
-        animator.withEndAction(() -> {
-            if (activityDestroyed || isMainPaneSlot(slot) || !isDesktopHomeSlot(slot)) {
-                return;
-            }
-            windowView.hideDesktopHome();
             windowView.setTranslationX(0f);
             windowView.setTranslationY(0f);
             windowView.setScaleX(1f);
@@ -10618,7 +9750,12 @@ public class MainActivity extends Activity {
             return;
         }
         try {
-            dismissedHost.closeApp(dismissedApp, onClosed);
+            if (dismissedHost instanceof WorkspaceTaskHost taskHost) {
+                taskHost.moveAppToBackground(dismissedApp);
+                onClosed.run();
+            } else {
+                dismissedHost.closeApp(dismissedApp, onClosed);
+            }
         } catch (RuntimeException e) {
             Log.w(TAG, "Close dismissed app failed for slot " + slot + ": "
                     + e.getClass().getSimpleName());
@@ -10634,7 +9771,7 @@ public class MainActivity extends Activity {
         long animationEndUptime = dismissStartedUptime + SIDE_DISMISS_SETTLE_MS + 16L;
         long remainingMs = Math.max(0L, animationEndUptime - SystemClock.uptimeMillis());
         windowView.postDelayed(() -> {
-            if (slot >= 0 && slot < MAX_WINDOWS && embeddedSlotClosing[slot]
+            if (slot >= 0 && slot < windowCapacity && embeddedSlotClosing[slot]
                     && windowApps[slot] == dismissedApp
                     && embeddedHosts[slot] == dismissedHost) {
                 windowView.setLiveAppVisible(false);
@@ -10650,7 +9787,7 @@ public class MainActivity extends Activity {
                                      EmbeddedAppHost dismissedHost, OneStepWindowView windowView,
                                      boolean allowMainPane, Runnable completion) {
         mainHandler.post(() -> {
-            if (activityDestroyed || slot < 0 || slot >= MAX_WINDOWS
+            if (activityDestroyed || slot < 0 || slot >= windowCapacity
                     || !embeddedSlotClosing[slot]
                     || (!allowMainPane && isMainPaneSlot(slot))
                     || embeddedHosts[slot] != dismissedHost
@@ -10674,6 +9811,7 @@ public class MainActivity extends Activity {
             windowView.setScaleY(1f);
             windowView.setAlpha(1f);
             renderWindows();
+            if (multiWindowMode) ensureWorkspaceDesktop();
             applyWindowLayout(false);
             if (completion != null) {
                 completion.run();
@@ -10697,12 +9835,28 @@ public class MainActivity extends Activity {
     }
 
     private int getSideDismissDirection() {
-        return isSideRailOnLeft() ? -1 : 1;
+        WorkspaceExperimentalSettings.Swipe swipe = experimental.enabled() ? experimental.swipe()
+                : WorkspaceExperimentalSettings.Swipe.AUTO;
+        return switch (swipe) {
+            case LEFT, UP -> -1;
+            case RIGHT, DOWN -> 1;
+            case AUTO -> verticalWindowLayout || !isSideRailOnLeft() ? 1 : -1;
+        };
+    }
+
+    private boolean isDismissSwipeVertical() {
+        WorkspaceExperimentalSettings.Swipe swipe = experimental.enabled() ? experimental.swipe()
+                : WorkspaceExperimentalSettings.Swipe.AUTO;
+        return switch (swipe) {
+            case UP, DOWN -> true;
+            case LEFT, RIGHT -> false;
+            case AUTO -> verticalWindowLayout;
+        };
     }
 
     private boolean movedPastSideDismissThreshold(float dx, float dy) {
-        if (verticalWindowLayout) {
-            return dy > 0
+        if (isDismissSwipeVertical()) {
+            return dy * getSideDismissDirection() > 0
                     && Math.abs(dy) >= dp(SIDE_DISMISS_DISTANCE_DP)
                     && Math.abs(dy) > Math.abs(dx) * 0.85f;
         }
@@ -10718,12 +9872,10 @@ public class MainActivity extends Activity {
                 .append(" first=").append(firstMainSlot)
                 .append(" second=").append(secondMainSlot)
                 .append(" sideOrder=").append(sideSlotOrder);
-        for (int slot = 0; slot < MAX_WINDOWS; slot++) {
+        for (int slot = 0; slot < windowCapacity; slot++) {
             sb.append(" | s").append(slot).append('=');
             if (isInternalSettingsSlot(slot)) {
                 sb.append("SET");
-            } else if (isDesktopHomeSlot(slot)) {
-                sb.append("HOME");
             } else if (windowApps[slot] != null) {
                 sb.append(windowApps[slot].packageName);
             } else {
@@ -10735,16 +9887,20 @@ public class MainActivity extends Activity {
     }
 
     private void switchMainSlot(int newMainSlot, boolean animate) {
-        if (isWindowAnimationRunning()) {
+        if (windowAnimationController != null) {
             windowAnimationController.finishNow();
         }
         dumpSlotState("switchMainSlot to=" + newMainSlot);
-        if (newMainSlot >= 0 && newMainSlot < MAX_WINDOWS
+        if (directlyFocusedSlot >= 0 && newMainSlot >= 0 && newMainSlot < windowCapacity) {
+            directlyFocusedSlot = -1;
+            scheduleWorkspaceTaskPlacement();
+        }
+        if (newMainSlot >= 0 && newMainSlot < windowCapacity
                 && newMainSlot != activeMainSlot && isMainPaneSlot(newMainSlot)) {
             activateMainPane(newMainSlot, true);
             return;
         }
-        if (newMainSlot < 0 || newMainSlot >= MAX_WINDOWS
+        if (newMainSlot < 0 || newMainSlot >= windowCapacity
                 || newMainSlot == activeMainSlot || embeddedSlotClosing[newMainSlot]
                 || isWindowAnimationRunning() || mainSlotSwitchPendingSlot >= 0
                 || mainContentReplacementPendingSlot >= 0) {
@@ -10813,7 +9969,7 @@ public class MainActivity extends Activity {
             }
             Log.w(TAG, "Main slot switch pending watchdog fired: slot=" + stuckSlot);
             clearPendingMainSlotSwitch();
-            if (stuckSlot >= 0 && stuckSlot < MAX_WINDOWS) {
+            if (stuckSlot >= 0 && stuckSlot < windowCapacity) {
                 clearPendingMainPromotionContent(stuckSlot);
             }
             scheduleDeferredWindowSwitchWorkFlush();
@@ -10824,7 +9980,7 @@ public class MainActivity extends Activity {
 
     private void scheduleContentReplacementWatchdog(final int slot, final int generation) {
         mainHandler.postDelayed(() -> {
-            if (slot < 0 || slot >= MAX_WINDOWS
+            if (slot < 0 || slot >= windowCapacity
                     || generation != mainContentReplacementGeneration
                     || mainContentReplacementPendingSlot != slot) {
                 return;
@@ -10848,11 +10004,11 @@ public class MainActivity extends Activity {
     private static final long STAGED_PROMOTION_WATCHDOG_MS = 3000L;
 
     private void scheduleStagedPromotionWatchdog(final int slot) {
-        if (slot < 0 || slot >= MAX_WINDOWS) {
+        if (slot < 0 || slot >= windowCapacity) {
             return;
         }
         mainHandler.postDelayed(() -> {
-            if (slot == pendingInternalSettingsSlot || slot == pendingDesktopHomeSlot
+            if (slot == pendingInternalSettingsSlot
                     || slot == pendingMainAppStartSlot) {
                 Log.w(TAG, "Staged promotion watchdog fired: slot=" + slot);
                 clearPendingMainPromotionContent(slot);
@@ -10902,12 +10058,12 @@ public class MainActivity extends Activity {
             return false;
         }
         int liveSurfaceCount = 0;
-        for (int slot = 0; slot < MAX_WINDOWS; slot++) {
+        for (int slot = 0; slot < windowCapacity; slot++) {
             if (!isWindowSlotEnabled(slot)) {
                 continue;
             }
             if (windowApps[slot] != null
-                    && embeddedHosts[slot] instanceof RootVirtualDisplayHost) {
+                    && embeddedHosts[slot] instanceof WindowAnimationSurface) {
                 liveSurfaceCount++;
             }
         }
@@ -10934,7 +10090,7 @@ public class MainActivity extends Activity {
         workspace.postOnAnimation(() -> {
             if (switchGeneration != mainSlotSwitchGeneration
                     || activeMainSlot != oldMainSlot
-                    || newMainSlot < 0 || newMainSlot >= MAX_WINDOWS
+                    || newMainSlot < 0 || newMainSlot >= windowCapacity
                     || embeddedSlotClosing[newMainSlot]) {
                 clearPendingMainPromotionContent(newMainSlot);
                 clearPendingMainSlotSwitch();
@@ -10946,6 +10102,11 @@ public class MainActivity extends Activity {
     }
 
     private void transferMainSlotFocus(int switchGeneration, int oldMainSlot, int newMainSlot) {
+        if (workspaceTaskClient != null) {
+            scheduleWorkspaceTaskPlacement();
+            clearPendingMainSlotSwitch();
+            return;
+        }
         EmbeddedAppHost oldHost = embeddedHosts[oldMainSlot];
         if (oldHost instanceof RootVirtualDisplayHost) {
             RootVirtualDisplayHost oldRootHost = (RootVirtualDisplayHost) oldHost;
@@ -10998,17 +10159,12 @@ public class MainActivity extends Activity {
     }
 
     private boolean completeMainSlotSwitch(int oldMainSlot, int newMainSlot, boolean animate,
-                                           Runnable onLayoutSettled) {
+                                            Runnable onLayoutSettled) {
         if (activityDestroyed || suppressEmbeddedStarts || exitOneStepPending
-                || activeMainSlot != oldMainSlot
-                || newMainSlot < 0 || newMainSlot >= MAX_WINDOWS
+                || !isMainPaneSlot(oldMainSlot) || activeMainSlot != oldMainSlot
+                || newMainSlot < 0 || newMainSlot >= windowCapacity
                 || newMainSlot == oldMainSlot || embeddedSlotClosing[newMainSlot]
-                || (windowApps[newMainSlot] == null
-                && !isInternalSettingsSlot(newMainSlot)
-                && !isDesktopHomeSlot(newMainSlot)
-                && !isPendingMainAppStartSlot(newMainSlot)
-                && !isPendingInternalSettingsSlot(newMainSlot)
-                && !isPendingDesktopHomeSlot(newMainSlot))) {
+                || !hasWindowContent(newMainSlot)) {
             return false;
         }
         int sideIndex = sideSlotOrder.indexOf(newMainSlot);
@@ -11018,10 +10174,8 @@ public class MainActivity extends Activity {
         sideSlotOrder.set(sideIndex, oldMainSlot);
         if (oldMainSlot == firstMainSlot) {
             firstMainSlot = newMainSlot;
-        } else if (oldMainSlot == secondMainSlot) {
-            secondMainSlot = newMainSlot;
         } else {
-            return false;
+            secondMainSlot = newMainSlot;
         }
         activeMainSlot = newMainSlot;
         EmbeddedAppHost oldHost = embeddedHosts[oldMainSlot];
@@ -11032,7 +10186,8 @@ public class MainActivity extends Activity {
         if (newHost instanceof RootVirtualDisplayHost) {
             ((RootVirtualDisplayHost) newHost).syncLaunchRoutingSource();
         }
-        if (!dualMainLayout) {
+        if (!dualMainLayout && !experimental.tiled() && !experimental.custom()
+                && (!experimental.enabled() || experimental.bounds().isEmpty())) {
             mainOnLeft = !mainOnLeft;
         }
         updateTopNavigationControls();
@@ -11040,7 +10195,6 @@ public class MainActivity extends Activity {
             dumpSlotState("switchSettled old=" + oldMainSlot + " new=" + newMainSlot);
             startPendingMainAppAfterPromotion(newMainSlot);
             showPendingInternalSettingsAfterPromotion(newMainSlot);
-            showPendingDesktopHomeAfterPromotion(newMainSlot);
             refreshEmbeddedSlotsAfterRoleChange(oldMainSlot, newMainSlot);
             LauncherApp newMainApp = windowApps[newMainSlot];
             if (hasRoutedLaunchIntent(newMainApp)) {
@@ -11064,7 +10218,7 @@ public class MainActivity extends Activity {
     }
 
     private void refreshEmbeddedSlotAfterRoleChange(int slot) {
-        if (slot < 0 || slot >= MAX_WINDOWS || embeddedSlotClosing[slot]
+        if (slot < 0 || slot >= windowCapacity || embeddedSlotClosing[slot]
                 || windowApps[slot] == null) {
             return;
         }
@@ -11121,41 +10275,41 @@ public class MainActivity extends Activity {
                 windowViews[slot].setMainWindowMode(isMainPaneSlot(slot));
             }
         }
-        scheduleSideInputProtectionSync();
         return true;
     }
 
     private int chooseSecondMainSlot() {
-        int visibleSideCount = Math.min(sideWindowCount, sideSlotOrder.size());
-        for (int index = 0; index < visibleSideCount; index++) {
-            int slot = sideSlotOrder.get(index);
-            if (hasWindowContent(slot)) {
-                return slot;
-            }
-        }
+        int desktop = workspaceTaskClient == null ? -1 : workspaceDesktopSlot();
+        int available = -1;
         for (int slot : sideSlotOrder) {
-            if (hasWindowContent(slot)) {
-                return slot;
-            }
+            if (slot == desktop) continue;
+            if (hasWindowContent(slot)) return slot;
+            if (available < 0) available = slot;
         }
-        return sideSlotOrder.isEmpty() ? -1 : sideSlotOrder.get(0);
+        return available;
     }
 
     private boolean hasWindowContent(int slot) {
-        return slot >= 0 && slot < MAX_WINDOWS
+        return slot >= 0 && slot < windowCapacity
                 && (windowApps[slot] != null || isInternalSettingsSlot(slot)
-                || isDesktopHomeSlot(slot) || isPendingMainAppStartSlot(slot)
-                || isPendingInternalSettingsSlot(slot) || isPendingDesktopHomeSlot(slot));
+                || isPendingMainAppStartSlot(slot)
+                || isPendingInternalSettingsSlot(slot));
+    }
+
+    private boolean hasSwappableWindowContent(int slot) {
+        return slot >= 0 && slot < windowCapacity && !embeddedSlotClosing[slot]
+                && (isInternalSettingsSlot(slot)
+                || (embeddedHosts[slot] instanceof WorkspaceTaskHost host && host.hasTask()));
     }
 
     private void normalizeSideSlotOrder() {
         LinkedHashSet<Integer> normalized = new LinkedHashSet<>();
         for (int slot : sideSlotOrder) {
-            if (slot >= 0 && slot < MAX_WINDOWS && !isMainPaneSlot(slot)) {
+            if (slot >= 0 && slot < windowCapacity && !isMainPaneSlot(slot)) {
                 normalized.add(slot);
             }
         }
-        for (int slot = 0; slot < MAX_WINDOWS; slot++) {
+        for (int slot = 0; slot < windowCapacity; slot++) {
             if (!isMainPaneSlot(slot)) {
                 normalized.add(slot);
             }
@@ -11165,7 +10319,7 @@ public class MainActivity extends Activity {
     }
 
     private void configureMainPaneImePolicies() {
-        for (int slot = 0; slot < MAX_WINDOWS; slot++) {
+        for (int slot = 0; slot < windowCapacity; slot++) {
             if (!isMainPaneSlot(slot) || windowApps[slot] == null
                     || !(embeddedHosts[slot] instanceof RootVirtualDisplayHost)) {
                 continue;
@@ -11180,6 +10334,10 @@ public class MainActivity extends Activity {
             return false;
         }
         if (slot == activeMainSlot) {
+            if (directlyFocusedSlot >= 0) {
+                directlyFocusedSlot = -1;
+                scheduleWorkspaceTaskPlacement();
+            }
             if (requestHostedFocus) {
                 scheduleHostedDisplayFocus("active main pane selected");
             }
@@ -11200,6 +10358,8 @@ public class MainActivity extends Activity {
             ((RootVirtualDisplayHost) oldHost).depriveHostedInputFocus();
         }
         activeMainSlot = slot;
+        directlyFocusedSlot = -1;
+        updateSettingsInputWindow();
         EmbeddedAppHost newHost = embeddedHosts[slot];
         if (newHost instanceof RootVirtualDisplayHost) {
             ((RootVirtualDisplayHost) newHost).restoreHostedInputFocus();
@@ -11210,7 +10370,6 @@ public class MainActivity extends Activity {
             applyWindowZOrder();
         }
         updateTopNavigationControls();
-        scheduleSideInputProtectionSync();
         LauncherApp activeApp = windowApps[slot];
         if (hasRoutedLaunchIntent(activeApp)) {
             syncEmbeddedSlot(slot);
@@ -11219,15 +10378,6 @@ public class MainActivity extends Activity {
             scheduleHostedDisplayFocus("main pane selected");
         }
         refreshAllHostedSensorLandscapeRotations();
-    }
-
-    private void activateEdgeMainPaneForFullscreen() {
-        int edgeMainSlot = getEdgeMainSlot();
-        if (edgeMainSlot == activeMainSlot || !isMainPaneSlot(edgeMainSlot)) {
-            return;
-        }
-        cancelWindowSurfaceAnimation();
-        setActiveMainPane(edgeMainSlot, false);
     }
 
     private void syncLaunchRoutingSource(int slot) {
@@ -11281,7 +10431,7 @@ public class MainActivity extends Activity {
     }
 
     private void syncEmbeddedSlot(int slot) {
-        if (slot < 0 || slot >= MAX_WINDOWS || windowViews[slot] == null) {
+        if (slot < 0 || slot >= windowCapacity || windowViews[slot] == null) {
             return;
         }
         LauncherApp app = windowApps[slot];
@@ -11312,7 +10462,7 @@ public class MainActivity extends Activity {
 
     private void startEmbeddedSlotWhenReady(int slot, int generation, int startEpoch,
                                             LauncherApp expectedApp, int retriesLeft) {
-        if (slot < 0 || slot >= MAX_WINDOWS || generation != embeddedSyncGenerations[slot]
+        if (slot < 0 || slot >= windowCapacity || generation != embeddedSyncGenerations[slot]
                 || embeddedSlotClosing[slot]) {
             return;
         }
@@ -11363,7 +10513,12 @@ public class MainActivity extends Activity {
                 + " host=" + hostSize
                 + " type=" + host.getClass().getSimpleName());
 
-        boolean live = (ready || canStartBeforeLayout) && host.start(currentApp);
+        boolean live = false;
+        if (ready || canStartBeforeLayout) {
+            live = host instanceof WorkspaceTaskHost nativeHost
+                    ? nativeHost.start(currentApp, consumeRoutedLaunchIntent(slot, currentApp.packageName))
+                    : host.start(currentApp);
+        }
         boolean revealPending = host instanceof RootVirtualDisplayHost
                 && ((RootVirtualDisplayHost) host).isHostedSurfaceRevealPending(currentApp);
         windowView.setLiveAppVisible(live && !revealPending);
@@ -11376,14 +10531,14 @@ public class MainActivity extends Activity {
     }
 
     private void clearHostedAppRevealState(int slot) {
-        if (slot < 0 || slot >= MAX_WINDOWS) {
+        if (slot < 0 || slot >= windowCapacity) {
             return;
         }
         setHostedSurfaceAlpha(slot, 0f);
     }
 
     private void setHostedSurfaceAlpha(int slot, float alpha) {
-        if (slot < 0 || slot >= MAX_WINDOWS) {
+        if (slot < 0 || slot >= windowCapacity) {
             return;
         }
         EmbeddedAppHost host = embeddedHosts[slot];
@@ -11399,15 +10554,6 @@ public class MainActivity extends Activity {
                     + (state == PackageManager.PERMISSION_GRANTED ? "granted" : "denied"));
         }
         Log.i(TAG, "installMode=" + (isSystemAppInstall() ? "system" : "data"));
-    }
-
-    private boolean hasGrantedSystemEmbeddingPermission() {
-        for (String permission : REQUIRED_EMBEDDING_PERMISSIONS) {
-            if (checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED) {
-                return true;
-            }
-        }
-        return false;
     }
 
     private boolean isSystemAppInstall() {
@@ -11438,6 +10584,11 @@ public class MainActivity extends Activity {
         if (activityDestroyed || runningTaskMonitoringActive) {
             return;
         }
+        try {
+            workspaceTaskChanges.start(this);
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Task change receiver unavailable", e);
+        }
         runningTaskMonitoringActive = true;
         runningTaskRefreshPending = false;
         runningTaskMonitorGeneration++;
@@ -11447,6 +10598,7 @@ public class MainActivity extends Activity {
 
     private void stopRunningTaskMonitoring() {
         runningTaskMonitoringActive = false;
+        workspaceTaskChanges.stop(this);
         runningTaskQueryInFlight = false;
         runningTaskRefreshPending = false;
         runningTaskMonitorGeneration++;
@@ -11470,12 +10622,18 @@ public class MainActivity extends Activity {
         if (!runningTaskMonitoringActive || activityDestroyed || runningTaskQueryInFlight) {
             return;
         }
+        if (workspaceTaskHandoffPending || exitOneStepPending || workspaceBackgroundReturnPending
+                || isWindowAnimationRunning()) {
+            scheduleNextRunningTaskStatusQuery(180L);
+            return;
+        }
         final int generation = runningTaskMonitorGeneration;
         final List<LauncherApp> apps = new ArrayList<>(launcherApps);
+        final WorkspaceTaskClient client = workspaceTaskClient;
         runningTaskQueryInFlight = true;
         try {
             runningTaskExecutor.execute(() -> {
-                Set<String> snapshot = queryTaskBackedAppInstances(apps);
+                Set<String> snapshot = queryTaskBackedAppInstances(client, apps);
                 mainHandler.post(() -> finishRunningTaskStatusQuery(generation, snapshot));
             });
         } catch (RuntimeException e) {
@@ -11493,13 +10651,14 @@ public class MainActivity extends Activity {
         if (snapshot != null && !taskBackedAppInstances.equals(snapshot)) {
             taskBackedAppInstances.clear();
             taskBackedAppInstances.addAll(snapshot);
+            Log.d(TAG, "Running app status updated, matched shortcuts=" + snapshot.size());
             updateShortcutAppStatuses();
         }
         boolean refreshAgain = runningTaskRefreshPending;
         runningTaskRefreshPending = false;
         scheduleNextRunningTaskStatusQuery(refreshAgain
                 ? RUNNING_TASK_EVENT_REFRESH_DELAY_MS
-                : snapshot == null
+                : snapshot == null || workspaceTaskChanges.isReceiving()
                 ? RUNNING_TASK_MONITOR_RETRY_INTERVAL_MS
                 : RUNNING_TASK_MONITOR_INTERVAL_MS);
     }
@@ -11513,103 +10672,43 @@ public class MainActivity extends Activity {
     }
 
     @SuppressWarnings("deprecation")
-    private Set<String> queryTaskBackedAppInstances(List<LauncherApp> apps) {
-        ActivityManager activityManager = getSystemService(ActivityManager.class);
-        if (activityManager == null) {
-            return null;
-        }
+    private Set<String> queryTaskBackedAppInstances(WorkspaceTaskClient client, List<LauncherApp> apps) {
         List<RunningTaskAppResolver.TaskIdentity> tasks = new ArrayList<>();
-        Set<Integer> recentTaskIds = new HashSet<>();
-        boolean querySucceeded = false;
-        RuntimeException lastFailure = null;
-        try {
-            List<ActivityManager.RunningTaskInfo> runningTasks =
-                    activityManager.getRunningTasks(RUNNING_TASK_QUERY_LIMIT);
-            if (runningTasks != null) {
-                for (ActivityManager.RunningTaskInfo task : runningTasks) {
-                    if (task != null) {
-                        tasks.add(toTaskIdentity(task));
-                        int taskId = readTaskId(task);
-                        if (taskId > 0) {
-                            recentTaskIds.add(taskId);
-                        }
-                    }
+        List<WorkspaceRunningTask> systemTasks = client == null ? null : client.runningTasks();
+        if (systemTasks != null) {
+            for (WorkspaceRunningTask task : systemTasks) {
+                tasks.add(new RunningTaskAppResolver.TaskIdentity(task.userId,
+                        componentKey(task.launchComponent), "", componentKey(task.baseComponent),
+                        componentKey(task.topComponent)));
+            }
+        } else {
+            ActivityManager manager = getSystemService(ActivityManager.class);
+            if (manager == null) return null;
+            try {
+                List<ActivityManager.RunningTaskInfo> running = manager.getRunningTasks(
+                        WorkspaceWindowProtocol.MAX_RUNNING_TASKS);
+                if (running == null) return null;
+                for (ActivityManager.RunningTaskInfo task : running) {
+                    if (task == null || !task.isRunning || task.topActivity == null) continue;
+                    ComponentName launch = task.baseIntent == null ? null : task.baseIntent.getComponent();
+                    tasks.add(new RunningTaskAppResolver.TaskIdentity(readTaskUserId(task),
+                            componentKey(launch), "", componentKey(task.baseActivity), componentKey(task.topActivity)));
                 }
-            }
-            querySucceeded = true;
-        } catch (RuntimeException e) {
-            lastFailure = e;
-        }
-        if (querySucceeded) {
-            // Only consult the (expensive) recents list when the cheap
-            // running-task scan found nothing task-backed at all; that covers
-            // the corner case of an app that survives purely as a recent
-            // entry, at a third of the previous poll frequency.
-            List<RunningTaskAppResolver.AppIdentity> probe =
-                    new ArrayList<>(apps.size());
-            for (LauncherApp app : apps) {
-                probe.add(new RunningTaskAppResolver.AppIdentity(
-                        app.instanceKey(), app.componentKey(), app.packageName,
-                        app.userId()));
-            }
-            Set<String> quick = RunningTaskAppResolver.resolve(probe, tasks);
-            if (!quick.isEmpty()) {
-                return quick;
-            }
-        }
-        try {
-            List<ActivityManager.RecentTaskInfo> recentTasks = activityManager.getRecentTasks(
-                    RUNNING_TASK_QUERY_LIMIT, ActivityManager.RECENT_WITH_EXCLUDED);
-            if (recentTasks != null) {
-                for (ActivityManager.RecentTaskInfo task : recentTasks) {
-                    if (task != null) {
-                        tasks.add(toTaskIdentity(task));
-                        int taskId = readTaskId(task);
-                        if (taskId > 0) {
-                            recentTaskIds.add(taskId);
-                        }
-                    }
+            } catch (RuntimeException failure) {
+                if (!runningTaskQueryFailureLogged) {
+                    runningTaskQueryFailureLogged = true;
+                    Log.w(TAG, "Unable to query system tasks for app status", failure);
                 }
+                return null;
             }
-            querySucceeded = true;
-        } catch (RuntimeException e) {
-            lastFailure = e;
-        }
-        if (!querySucceeded) {
-            if (!runningTaskQueryFailureLogged) {
-                runningTaskQueryFailureLogged = true;
-                Log.w(TAG, "Unable to query system tasks for app status", lastFailure);
-            }
-            return null;
         }
         runningTaskQueryFailureLogged = false;
-        List<RunningTaskAppResolver.AppIdentity> appIdentities =
-                new ArrayList<>(apps.size());
+        List<RunningTaskAppResolver.AppIdentity> appIdentities = new ArrayList<>(apps.size());
         for (LauncherApp app : apps) {
             appIdentities.add(new RunningTaskAppResolver.AppIdentity(
                     app.instanceKey(), app.componentKey(), app.packageName, app.userId()));
         }
         return RunningTaskAppResolver.resolve(appIdentities, tasks);
-    }
-
-    private RunningTaskAppResolver.TaskIdentity toTaskIdentity(
-            ActivityManager.RecentTaskInfo task) {
-        return new RunningTaskAppResolver.TaskIdentity(
-                readTaskUserId(task),
-                componentKey(task.baseIntent == null ? null : task.baseIntent.getComponent()),
-                componentKey(task.origActivity),
-                componentKey(task.baseActivity),
-                componentKey(task.topActivity));
-    }
-
-    private RunningTaskAppResolver.TaskIdentity toTaskIdentity(
-            ActivityManager.RunningTaskInfo task) {
-        return new RunningTaskAppResolver.TaskIdentity(
-                readTaskUserId(task),
-                componentKey(task.baseIntent == null ? null : task.baseIntent.getComponent()),
-                "",
-                componentKey(task.baseActivity),
-                componentKey(task.topActivity));
     }
 
     private int readTaskUserId(Object taskInfo) {
@@ -11620,36 +10719,21 @@ public class MainActivity extends Activity {
         }
     }
 
-    private int readTaskId(Object taskInfo) {
-        for (String fieldName : new String[]{"taskId", "id"}) {
-            try {
-                int taskId = taskInfo.getClass().getField(fieldName).getInt(taskInfo);
-                if (taskId > 0) {
-                    return taskId;
-                }
-            } catch (ReflectiveOperationException | RuntimeException ignored) {
-                
-            }
-        }
-        return -1;
-    }
-
     private String componentKey(ComponentName componentName) {
         return componentName == null ? "" : componentName.flattenToString();
     }
 
     private void renderWindows() {
-        for (int i = 0; i < MAX_WINDOWS; i++) {
+        for (int i = 0; i < windowCapacity; i++) {
             windowViews[i].bind(windowApps[i], i);
         }
         updateMainAppReloadControl();
         updateShortcutAppStatuses();
         requestRunningTaskStatusRefresh();
-        scheduleSideInputProtectionSync();
     }
 
     private void updateShortcutAppStatuses() {
-        updateTopAppStripOrder();
+        if (topAppStripAdapter != null) topAppStripAdapter.submitApps(getPrioritizedTopAppStripApps());
         for (AppShortcutView shortcutView : shortcutViews) {
             updateShortcutAppStatus(shortcutView);
         }
@@ -11657,55 +10741,26 @@ public class MainActivity extends Activity {
 
     private void updateShortcutAppStatus(AppShortcutView shortcutView) {
         String instanceKey = shortcutView.getInstanceKeyValue();
-        boolean taskPresent = taskBackedAppInstances.contains(instanceKey);
+        boolean taskPresent = isShortcutRunning(shortcutView.getBoundApp());
         boolean foreground = findSlot(instanceKey) >= 0
                 || settingsStore.shelvedTaskId(instanceKey) > 0;
         shortcutView.setActive(foreground);
         shortcutView.setPinned(topAppPinnedInstanceKeys.contains(instanceKey));
-        shortcutView.setAppStatus(foreground
-                ? AppShortcutView.AppStatus.FOREGROUND
-                : taskPresent
-                ? AppShortcutView.AppStatus.BACKGROUND
-                : AppShortcutView.AppStatus.NONE);
+        shortcutView.setAppStatus(taskPresent ? AppShortcutView.AppStatus.RUNNING : AppShortcutView.AppStatus.NONE);
     }
 
-    private boolean shouldShieldSideInput(int slot) {
-        return activityResumed && !activityDestroyed
-                && slot >= 0 && slot < MAX_WINDOWS
-                && !isMainPaneSlot(slot)
-                && isWindowSlotEnabled(slot)
-                && !embeddedSlotClosing[slot]
-                && (windowApps[slot] != null
-                || isInternalSettingsSlot(slot)
-                || isDesktopHomeSlot(slot));
-    }
-
-    private void suspendWindowInputRouting() {
-        mainHandler.removeCallbacks(syncSideInputProtectionRunnable);
-        if (sideInputShieldController != null) {
-            sideInputShieldController.hideAll();
+    private boolean isShortcutRunning(LauncherApp shortcut) {
+        if (shortcut == null) return false;
+        if (taskBackedAppInstances.contains(shortcut.instanceKey())) return true;
+        for (int slot = 0; slot < windowCapacity; slot++) {
+            LauncherApp app = windowApps[slot];
+            if (app != null && !embeddedSlotClosing[slot]
+                    && shortcut.userId() == app.userId() && shortcut.packageName.equals(app.packageName)
+                    && embeddedHosts[slot] instanceof WorkspaceTaskHost host && host.hasTask()) {
+                return true;
+            }
         }
-    }
-
-    private void restoreWindowInputRoutingAfterLayout() {
-        scheduleSideInputProtectionSync();
-    }
-
-    private void scheduleSideInputProtectionSync() {
-        if (workspace == null || activityDestroyed) {
-            return;
-        }
-        mainHandler.removeCallbacks(syncSideInputProtectionRunnable);
-        workspace.postOnAnimation(syncSideInputProtectionRunnable);
-    }
-
-    private void syncSideInputProtection() {
-        if (activityDestroyed || isWindowAnimationRunning()) {
-            return;
-        }
-        if (sideInputShieldController != null) {
-            sideInputShieldController.update();
-        }
+        return false;
     }
 
     private int findSlot(LauncherApp target) {
@@ -11716,23 +10771,10 @@ public class MainActivity extends Activity {
     }
 
     private int findSlot(String instanceKey) {
-        for (int i = 0; i < MAX_WINDOWS; i++) {
+        for (int i = 0; i < windowCapacity; i++) {
             LauncherApp app = windowApps[i];
             if (app != null && TextUtils.equals(app.instanceKey(), instanceKey)) {
                 return i;
-            }
-        }
-        return -1;
-    }
-
-    private int findSlotByComponent(ComponentName componentName) {
-        if (componentName == null) {
-            return -1;
-        }
-        for (int slot = 0; slot < MAX_WINDOWS; slot++) {
-            LauncherApp app = windowApps[slot];
-            if (app != null && componentName.equals(app.componentName)) {
-                return slot;
             }
         }
         return -1;
@@ -11742,9 +10784,7 @@ public class MainActivity extends Activity {
         for (int slot : sideSlotOrder) {
             if (isWindowSlotEnabled(slot) && windowApps[slot] == null
                     && !isInternalSettingsSlot(slot)
-                    && !isDesktopHomeSlot(slot)
                     && !isPendingInternalSettingsSlot(slot)
-                    && !isPendingDesktopHomeSlot(slot)
                     && !embeddedSlotClosing[slot]) {
                 return slot;
             }
@@ -11781,14 +10821,6 @@ public class MainActivity extends Activity {
         return drawable;
     }
 
-    private GradientDrawable makeWindowPlaceholderBorder() {
-        GradientDrawable drawable = new GradientDrawable();
-        drawable.setColor(Color.TRANSPARENT);
-        drawable.setCornerRadius(0f);
-        drawable.setStroke(Math.max(1, dp(0.5f)), 0x40ffffff);
-        return drawable;
-    }
-
     private GradientDrawable makeWallpaperFallback() {
         return new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[]{
                 0xff9bb68a,
@@ -11811,7 +10843,7 @@ public class MainActivity extends Activity {
             return componentAreaHeight;
         }
         int pipHeight = pipRestoreBounds.height() > 0
-                ? pipRestoreBounds.height() : dp(TOP_MEDIA_PLAYER_HEIGHT_DP);
+                ? pipRestoreBounds.height() : dp(TopPanelController.COMPONENT_BASE_HEIGHT_DP);
         return Math.max(componentAreaHeight,
                 getPipDockTopInset() + pipHeight + dp(8));
     }
@@ -11948,7 +10980,8 @@ public class MainActivity extends Activity {
     }
 
     private int getTopMediaPlayerHeight() {
-        return Math.min(dp(TOP_MEDIA_PLAYER_HEIGHT_DP),
+        int scaledHeight = dp(TopPanelController.COMPONENT_BASE_HEIGHT_DP * topComponentScalePct / 100f);
+        return Math.min(scaledHeight,
                 Math.max(1, getTopMediaAreaHeight() - dp(14)));
     }
 
@@ -11966,22 +10999,6 @@ public class MainActivity extends Activity {
         ShellCommandResult result = runMainRootCommand(command);
         logMainShellResult(result, description, startedAt, logOutput);
         return result;
-    }
-
-    private void loadZygiskHookSettings(
-            SettingsPanelController.HookSettingsResultCallback callback) {
-        hookSettingsExecutor.execute(() -> {
-            ShellCommandResult result = runMainPrivilegedCommand(
-                    ZygiskHookConfig.readCommand(), "read Zygisk hook settings", false);
-            ZygiskHookConfig.State state = result.isSuccess()
-                    ? ZygiskHookConfig.parse(result.output) : null;
-            String error = result.isSuccess() ? "Hook 设置数据无效" : "无法读取 Hook 设置";
-            mainHandler.post(() -> {
-                if (!activityDestroyed) {
-                    callback.onResult(state, state == null ? error : null);
-                }
-            });
-        });
     }
 
     private void requestRootAuthorization(
@@ -12014,36 +11031,6 @@ public class MainActivity extends Activity {
             }
         }
         return false;
-    }
-
-    private void saveZygiskHookSettings(
-            boolean secureWindowEnabled,
-            boolean statusBarOverlayEnabled,
-            boolean primaryHomeEnhancementEnabled,
-            boolean imeGuardEnabled,
-            boolean imageDragSharingEnabled,
-            SettingsPanelController.HookSettingsResultCallback callback) {
-        hookSettingsExecutor.execute(() -> {
-            ShellCommandResult result = runMainPrivilegedCommand(
-                    ZygiskHookConfig.writeCommand(
-                            secureWindowEnabled, statusBarOverlayEnabled,
-                            primaryHomeEnhancementEnabled, imeGuardEnabled,
-                            imageDragSharingEnabled),
-                    "save Zygisk hook settings", false);
-            ZygiskHookConfig.State state = result.isSuccess()
-                    ? ZygiskHookConfig.parse(result.output) : null;
-            String error = result.isSuccess() ? "Hook 设置数据无效" : "无法保存 Hook 设置";
-            mainHandler.post(() -> {
-                if (!activityDestroyed) {
-                    callback.onResult(state, state == null ? error : null);
-                }
-            });
-        });
-    }
-
-    private void rebootDeviceForHookSettings() {
-        hookSettingsExecutor.execute(() -> runMainPrivilegedCommand(
-                "svc power reboot || reboot", "reboot for Zygisk hook settings", false));
     }
 
     private ShellCommandResult runMainRootCommand(String command) {

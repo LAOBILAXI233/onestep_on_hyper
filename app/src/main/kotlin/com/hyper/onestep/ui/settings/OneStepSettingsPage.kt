@@ -4,10 +4,12 @@ package com.hyper.onestep.ui.settings
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
+import android.database.ContentObserver
 import android.graphics.drawable.Drawable
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -34,46 +36,33 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.RowScope
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Sort
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
 import java.text.Collator
 import java.util.Locale
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.PushPin
-import androidx.compose.material.icons.rounded.Cancel
 import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.CheckCircleOutline
-import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.CompositionContext
@@ -85,26 +74,29 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.vectorResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.platform.AndroidUiDispatcher
-import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.runtime.Recomposer
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.ViewModelStore
@@ -119,13 +111,14 @@ import androidx.savedstate.findViewTreeSavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import com.hyper.onestep.BuildConfig
 import com.hyper.onestep.MainActivity
+import com.hyper.onestep.data.settings.WorkspaceGestureBlacklist
 import com.hyper.onestep.R
-import com.hyper.onestep.data.settings.OneStepSettings.canUseSideWindowCount
+import com.hyper.onestep.data.settings.OneStepSettings.MIN_SIDE_WINDOWS
+import com.hyper.onestep.data.settings.OneStepSettings.MAX_SIDE_WINDOWS
 import com.hyper.onestep.data.settings.OneStepSettings.TOP_COMPONENT_SCALE_DEFAULT
 import com.hyper.onestep.data.settings.OneStepSettings.TOP_COMPONENT_SCALE_MIN
 import com.hyper.onestep.data.settings.OneStepSettings.TOP_COMPONENT_SCALE_MAX
 import com.hyper.onestep.model.LauncherApp
-import com.hyper.onestep.system.root.ZygiskHookConfig
 import com.hyper.onestep.ui.window.OneStepWindowView
 import com.hyper.onestep.ui.widget.FixedViewportFrameLayout
 import androidx.navigationevent.NavigationEventDispatcher
@@ -141,6 +134,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.CardDefaults
 import top.yukonga.miuix.kmp.basic.Checkbox
@@ -149,6 +143,7 @@ import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.SmallTitle
+import top.yukonga.miuix.kmp.basic.SmallTopAppBar
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TextField
@@ -190,22 +185,12 @@ class OneStepSettingsPage(
         var bottomGestureSpacingEnabled by mutableStateOf(false)
         var logRecordingEnabled by mutableStateOf(false)
         var sideWindowCount by mutableIntStateOf(4)
+        var maxSideWindowCount by mutableIntStateOf(MAX_SIDE_WINDOWS)
         var topAppCandidates by mutableStateOf<List<LauncherApp>>(emptyList())
         var selectedTopAppKeys by mutableStateOf<List<String>>(emptyList())
-        var desktopApps by mutableStateOf<List<LauncherApp>>(emptyList())
-        var desktopComponentKey by mutableStateOf<String?>(null)
-        var oneStepDesktopSelected by mutableStateOf(false)
         var rootGranted by mutableStateOf(false)
-        var hookLoaded by mutableStateOf(false)
-        var hookError by mutableStateOf<String?>(null)
-        var secureWindowEnabled by mutableStateOf(true)
-        var statusBarOverlayEnabled by mutableStateOf(false)
-        var primaryHomeEnhancementEnabled by mutableStateOf(false)
-        var imeGuardEnabled by mutableStateOf(true)
         var imageDragSharingEnabled by mutableStateOf(false)
-        var moduleInstalled by mutableStateOf(false)
-        var lsposedInstalled by mutableStateOf(false)
-        var lsposedBackendActive by mutableStateOf(false)
+        var workspaceConnected by mutableStateOf(false)
         var defaultHomeCandidates by mutableStateOf<List<LauncherApp>>(emptyList())
         var defaultHomeComponentKey by mutableStateOf<String?>(null)
         var topAppSortMode by mutableIntStateOf(0)
@@ -214,6 +199,7 @@ class OneStepSettingsPage(
         var topAppLaunchCounts by mutableStateOf<Map<String, Int>>(emptyMap())
 
         var backgroundRefreshTick by mutableIntStateOf(0)
+        var backgroundBlurEnabled by mutableStateOf(true)
     }
 
     internal val state = UiState()
@@ -260,7 +246,6 @@ class OneStepSettingsPage(
                 targetWindowView.showInternalOverlay(page)
             }
         }
-        prepareZygiskHookSettings()
         page.bringToFront()
     }
 
@@ -279,15 +264,27 @@ class OneStepSettingsPage(
     }
 
     fun hide() {
+        val wasVisible = isVisible()
+        if (wasVisible) composeViewRef?.clearFocus()
         pageView?.let { page ->
             when (val parent = page.parent) {
                 is OneStepWindowView -> parent.hideInternalOverlay(page)
                 is ViewGroup -> parent.removeView(page)
             }
         }
+        if (wasVisible) callbacks.onSettingsClosed()
     }
 
     fun isVisible(): Boolean = pageView?.parent != null
+
+    fun dismissKeyboard(): Boolean {
+        val view = composeViewRef ?: return false
+        if (!view.hasWindowFocus()) return false
+        val insets = androidx.core.view.ViewCompat.getRootWindowInsets(view) ?: return false
+        if (!insets.isVisible(androidx.core.view.WindowInsetsCompat.Type.ime())) return false
+        return activity.getSystemService(android.view.inputmethod.InputMethodManager::class.java)
+            ?.hideSoftInputFromWindow(view.windowToken, 0) == true
+    }
 
     fun isShownInWindow(windowView: OneStepWindowView?): Boolean =
         windowView != null && pageView?.parent === windowView
@@ -308,7 +305,6 @@ class OneStepSettingsPage(
 
     fun onRootAuthorizationGranted() {
         state.rootGranted = true
-        loadZygiskHookSettings()
     }
 
     private fun ensurePageView(): FixedViewportFrameLayout {
@@ -385,30 +381,6 @@ class OneStepSettingsPage(
         }
     }
 
-    internal fun isVanStepAccessibilityEnabled(): Boolean {
-        return try {
-            val enabled = android.provider.Settings.Secure.getString(
-                activity.contentResolver,
-                android.provider.Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
-            ) ?: return false
-            enabled.split(":").any { entry ->
-                val component = android.content.ComponentName.unflattenFromString(entry)
-                component != null &&
-                    activity.packageName == component.packageName &&
-                    component.className.endsWith(".DragShareAccessibilityService")
-            }
-        } catch (_: Throwable) {
-            false
-        }
-    }
-
-    internal fun openAccessibilitySettings() {
-        try {
-            activity.startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))
-        } catch (_: Throwable) {
-        }
-    }
-
     internal fun syncFromCallbacks() {
         state.triggerAreaPct = callbacks.oneStepTriggerAreaScalePct()
         state.cornerSensitivityPct = callbacks.cornerTriggerSensitivityPct()
@@ -420,14 +392,13 @@ class OneStepSettingsPage(
         state.topComponentScalePct = callbacks.topComponentScalePct()
         state.statusBarSpacingEnabled = callbacks.statusBarSpacingEnabled()
         state.bottomGestureSpacingEnabled = callbacks.bottomGestureSpacingEnabled()
+        state.backgroundBlurEnabled = callbacks.backgroundBlurEnabled()
         state.logRecordingEnabled = callbacks.logRecordingEnabled()
         state.sideWindowCount = callbacks.sideWindowCount()
+        state.maxSideWindowCount = callbacks.maxSideWindowCount()
         state.topAppCandidates = callbacks.topAppCandidates()?.toList() ?: emptyList()
         state.selectedTopAppKeys =
             callbacks.selectedTopAppInstanceKeys()?.toList() ?: emptyList()
-        state.desktopApps = callbacks.builtInDesktopApps()?.toList() ?: emptyList()
-        state.desktopComponentKey = callbacks.builtInDesktopComponentKey()
-        state.oneStepDesktopSelected = callbacks.oneStepDesktopSelected()
         state.defaultHomeCandidates = callbacks.defaultHomeCandidates()?.toList() ?: emptyList()
         state.defaultHomeComponentKey = callbacks.defaultHomeComponentKey()
         state.topAppSortMode = callbacks.topAppListSortMode()
@@ -435,58 +406,14 @@ class OneStepSettingsPage(
         state.topAppLastUsed = callbacks.topAppLastUsedCached() ?: emptyMap()
         state.topAppLaunchCounts = callbacks.topAppLaunchCountsCached() ?: emptyMap()
         state.rootGranted = callbacks.rootAuthorizationGranted()
+        state.imageDragSharingEnabled = DragShareSettings.readLocal(activity).masterEnabled
+        updateWorkspaceConnection()
     }
 
-    private fun prepareZygiskHookSettings() {
-        if (state.rootGranted && !state.hookLoaded && state.hookError == null) {
-            loadZygiskHookSettings()
-        }
+    fun updateWorkspaceConnection() {
+        state.workspaceConnected = callbacks.workspaceConnected()
     }
 
-    internal fun loadZygiskHookSettings() {
-        callbacks.loadZygiskHookSettings { zygiskState, error ->
-            postUi { applyZygiskState(zygiskState, error) }
-        }
-    }
-
-    internal fun saveZygiskHookSettings(
-        secureWindow: Boolean = state.secureWindowEnabled,
-        statusBarOverlay: Boolean = state.statusBarOverlayEnabled,
-        primaryHomeEnhancement: Boolean = state.primaryHomeEnhancementEnabled,
-        imeGuard: Boolean = state.imeGuardEnabled,
-        imageDragSharing: Boolean = state.imageDragSharingEnabled,
-    ) {
-        callbacks.saveZygiskHookSettings(
-            secureWindow, statusBarOverlay, primaryHomeEnhancement, imeGuard,
-            imageDragSharing
-        ) { zygiskState, error ->
-            postUi { applyZygiskState(zygiskState, error) }
-        }
-    }
-
-    private fun applyZygiskState(zygiskState: ZygiskHookConfig.State?, error: String?) {
-        if (zygiskState == null) {
-            state.hookLoaded = false
-            state.hookError = error ?: "读取失败"
-            return
-        }
-        state.hookError = null
-        state.hookLoaded = true
-        state.secureWindowEnabled = zygiskState.secureWindowEnabled
-        state.statusBarOverlayEnabled = zygiskState.statusBarOverlayEnabled
-        state.primaryHomeEnhancementEnabled = zygiskState.primaryHomeEnhancementEnabled
-        state.imeGuardEnabled = zygiskState.imeGuardEnabled
-        state.imageDragSharingEnabled = zygiskState.imageDragSharingEnabled
-        
-        
-        setDragShareMasterEnabled(zygiskState.imageDragSharingEnabled)
-        state.moduleInstalled = zygiskState.moduleInstalled
-        state.lsposedInstalled = zygiskState.lsposedInstalled
-        state.lsposedBackendActive = zygiskState.lsposedBackendActive
-    }
-
-    
-    
     internal fun setDragShareMasterEnabled(enabled: Boolean) {
         DragShareSettings.setMasterEnabled(activity.applicationContext, enabled)
     }
@@ -505,45 +432,11 @@ class OneStepSettingsPage(
         }
     }
 
-    internal fun desktopDisplayName(app: LauncherApp): String {
-        if ("com.smartisanos.home" != app.packageName) {
-            return app.label
-        }
-        return try {
-            val info = activity.packageManager.getPackageInfo("com.smartisanos.home", 0)
-            val moduleManaged = info.longVersionCode >= 2026071501L ||
-                info.applicationInfo?.sourceDir?.contains("VanStepSmartisanHome") == true
-            if (moduleManaged) "内置-锤子桌面" else "锤子桌面(用户)"
-        } catch (_: PackageManager.NameNotFoundException) {
-            app.label
-        }
-    }
-
-    internal fun builtInDesktopLabel(): String {
-        for (app in state.desktopApps) {
-            if (app.componentKey() == state.desktopComponentKey) {
-                return desktopDisplayName(app)
-            }
-        }
-        return if (state.desktopApps.isEmpty()) "未找到" else "未设置"
-    }
-
     internal fun topAppListLabel(): String {
         if (state.topAppCandidates.isEmpty()) {
             return "无应用"
         }
         return "${state.selectedTopAppKeys.size}/${state.topAppCandidates.size}"
-    }
-
-    internal fun zygiskStatusLabel(): String {
-        state.hookError?.let { return it }
-        if (!state.rootGranted) {
-            return "需要 ROOT 授权"
-        }
-        if (!state.hookLoaded) {
-            return "读取中…"
-        }
-        return "已启用"
     }
 
     internal companion object {
@@ -603,7 +496,7 @@ class OneStepSettingsPage(
     }
 }
 
-private enum class VanRoute { Main, HyperDrag, AppList, ShareTargets, About, License }
+private enum class VanRoute { Main, HyperDrag, AppList, GestureBlacklist, ShareTargets, Experimental, Diagnostics, About, License }
 
 @Composable
 internal fun VanStepSettingsApp(page: OneStepSettingsPage) {
@@ -643,9 +536,27 @@ internal fun VanStepSettingsApp(page: OneStepSettingsPage) {
                     page = page,
                     onBack = { backStack.removeAt(backStack.lastIndex) },
                 )
+                VanRoute.GestureBlacklist -> GestureBlacklistPage(
+                    page = page,
+                    onBack = { backStack.removeAt(backStack.lastIndex) },
+                )
                 VanRoute.ShareTargets -> ShareTargetsPage(
                     page = page,
                     onBack = { backStack.removeAt(backStack.lastIndex) },
+                )
+                VanRoute.Experimental -> VanStepExperimentalPage(
+                    page = page,
+                    onBack = { backStack.removeAt(backStack.lastIndex) },
+                )
+                VanRoute.Diagnostics -> VanStepDiagnosticsPage(
+                    context = page.context(),
+                    onBack = { backStack.removeAt(backStack.lastIndex) },
+                    onExport = page.callbacks::exportSessionLog,
+                    recordingEnabled = page.state.logRecordingEnabled,
+                    onRecordingChanged = { enabled ->
+                        page.state.logRecordingEnabled = enabled
+                        page.callbacks.saveLogRecordingEnabled(enabled)
+                    },
                 )
                 VanRoute.About -> VanStepAboutPage(
                     page = page,
@@ -662,30 +573,29 @@ internal fun VanStepSettingsApp(page: OneStepSettingsPage) {
 }
 
 @Composable
-private fun PageScaffold(
+internal fun PageScaffold(
     title: String,
     onBack: (() -> Unit)?,
+    compact: Boolean = false,
     actions: @Composable RowScope.() -> Unit = {},
     content: @Composable () -> Unit,
 ) {
     val topAppBarState = rememberTopAppBarState()
     val scrollBehavior = MiuixScrollBehavior(state = topAppBarState)
+    val navigationIcon: @Composable () -> Unit = {
+        if (onBack != null) {
+            IconButton(onClick = onBack, modifier = Modifier.size(44.dp)) {
+                Icon(imageVector = MiuixIcons.Back, contentDescription = "返回")
+            }
+        }
+    }
     Scaffold(topBar = {
-        TopAppBar(
-            title = title,
-            largeTitle = title,
-            scrollBehavior = scrollBehavior,
-            navigationIcon = if (onBack != null) {
-                {
-                    IconButton(onClick = onBack, modifier = Modifier.size(40.dp)) {
-                        Icon(imageVector = MiuixIcons.Back, contentDescription = "返回")
-                    }
-                }
-            } else {
-                {}
-            },
-            actions = actions,
-        )
+        if (compact) {
+            SmallTopAppBar(title = title, navigationIcon = navigationIcon, actions = actions)
+        } else {
+            TopAppBar(title = title, largeTitle = title, scrollBehavior = scrollBehavior,
+                navigationIcon = navigationIcon, actions = actions)
+        }
     }) { paddingValues ->
         Box(Modifier.fillMaxSize().padding(paddingValues)) {
             content()
@@ -701,36 +611,23 @@ private fun MainPage(
 ) {
     val callbacks = page.callbacks
     val state = page.state
-    var showBuiltInDesktopDialog by remember { mutableStateOf(false) }
     var showDefaultHomeDialog by remember { mutableStateOf(false) }
-    var showRebootDialog by remember { mutableStateOf(false) }
     var showTopAppSortDialog by remember { mutableStateOf(false) }
     val hyperOs = remember { OneStepSettingsPage.isHyperOsDevice() }
     
     
-    var accessibilityEnabled by remember { mutableStateOf(page.isVanStepAccessibilityEnabled()) }
-    var statusRefreshTick by remember { mutableIntStateOf(0) }
-    val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                statusRefreshTick++
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
-    LaunchedEffect(statusRefreshTick) {
-        accessibilityEnabled = page.isVanStepAccessibilityEnabled()
-    }
-
-    PageScaffold(title = "一步设置", onBack = onClose) {
+    val appName = stringResource(R.string.app_name)
+    PageScaffold(title = "$appName 设置", onBack = onClose) {
         LazyColumn(modifier = Modifier.fillMaxSize()) {
             item(key = "enhance-card") {
-                EnhancementStatusCard(
-                    page = page,
-                    accessibilityEnabled = accessibilityEnabled,
-                )
+                EnhancementStatusCard(page)
+            }
+            item(key = "master-switch") {
+                Card(Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp)) {
+                    WorkspaceMasterSwitch { enabled ->
+                        if (!enabled) callbacks.onVanStepDisabled()
+                    }
+                }
             }
             item(key = "desktop-title") { SmallTitle(text = "桌面") }
             item(key = "desktop-card") {
@@ -761,16 +658,13 @@ private fun MainPage(
                         summary = "自定义工作区背景",
                         onClick = { callbacks.pickBackground() },
                     )
-                    ArrowPreference(
-                        title = "内置桌面",
-                        summary = "选择工作区中显示的桌面",
-                        endActions = {
-                            DialogValueText(page.builtInDesktopLabel())
-                        },
-                        onClick = {
-                            callbacks.refreshBuiltInDesktopApps()
-                            page.syncFromCallbacks()
-                            showBuiltInDesktopDialog = true
+                    SwitchPreference(
+                        title = "背景模糊",
+                        summary = "关闭后显示清晰的工作台背景",
+                        checked = state.backgroundBlurEnabled,
+                        onCheckedChange = { enabled ->
+                            state.backgroundBlurEnabled = enabled
+                            callbacks.saveBackgroundBlurEnabled(enabled)
                         },
                     )
                     ArrowPreference(
@@ -797,26 +691,6 @@ private fun MainPage(
                             },
                         )
                     }
-                    SwitchPreference(
-                        title = "主屏桌面增强",
-                        summary = "开启且 Hook 生效时增强主屏及壁纸，否则按普通应用打开桌面",
-                        checked = state.primaryHomeEnhancementEnabled,
-                        enabled = state.hookLoaded,
-                        onCheckedChange = { checked ->
-                            state.primaryHomeEnhancementEnabled = checked
-                            page.saveZygiskHookSettings(primaryHomeEnhancement = checked)
-                        },
-                    )
-                    SwitchPreference(
-                        title = "输入法保护",
-                        summary = "开启且 Hook 生效时阻止系统侧隐藏虚拟屏输入法，重启后生效",
-                        checked = state.imeGuardEnabled,
-                        enabled = state.hookLoaded,
-                        onCheckedChange = { checked ->
-                            state.imeGuardEnabled = checked
-                            page.saveZygiskHookSettings(imeGuard = checked)
-                        },
-                    )
                 }
             }
 
@@ -842,19 +716,13 @@ private fun MainPage(
                         title = "小窗口数量",
                         value = state.sideWindowCount.toFloat(),
                         valueText = "${state.sideWindowCount}个",
-                        valueRange = 3f..6f,
-                        steps = 2,
+                        valueRange = MIN_SIDE_WINDOWS.toFloat()..state.maxSideWindowCount.toFloat(),
+                        steps = state.maxSideWindowCount - MIN_SIDE_WINDOWS - 1,
                         onValueChange = { raw ->
-                            state.sideWindowCount = raw.toInt().coerceIn(3, 6)
+                            state.sideWindowCount = raw.roundToInt().coerceIn(MIN_SIDE_WINDOWS, state.maxSideWindowCount)
                         },
                         onValueChangeFinished = {
-                            val count = state.sideWindowCount
-                            if (!canUseSideWindowCount(count)) {
-                                page.toast("不支持该小窗口数量")
-                                page.syncFromCallbacks()
-                            } else {
-                                callbacks.saveSideWindowCount(count)
-                            }
+                            callbacks.saveSideWindowCount(state.sideWindowCount)
                         },
                     )
                     SwitchPreference(
@@ -886,8 +754,13 @@ private fun MainPage(
 
             item(key = "sliders-card") {
                 Card(modifier = Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp)) {
+                    ArrowPreference(
+                        title = "手势黑名单",
+                        summary = "在选中的应用内滑动屏幕边角时，不进入 $appName",
+                        onClick = { onOpenRoute(VanRoute.GestureBlacklist) },
+                    )
                     PercentSlider(
-                        title = "一步触发区域",
+                        title = "$appName 触发区域",
                         value = state.triggerAreaPct,
                         range = RANGE_TRIGGER_AREA,
                         onFinished = { value ->
@@ -946,32 +819,24 @@ private fun MainPage(
                 }
             }
 
-            item(key = "hook-title") { SmallTitle(text = "增强功能（ROOT）") }
+            item(key = "hook-title") { SmallTitle(text = "扩展功能") }
             item(key = "hook-card") {
                 Card(modifier = Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp)) {
                     ArrowPreference(
                         title = "ROOT 权限",
-                        summary = "必需授权才可正常使用",
+                        summary = "用于一键切换系统手势等扩展功能",
                         endActions = {
                             DialogValueText(if (state.rootGranted) "已授权" else "未授权")
                         },
                         onClick = { if (!state.rootGranted) page.requestRootAuthorization() },
                     )
-                    ArrowPreference(
-                        title = "Zygisk状态",
-                        summary = "开启后才可使用增强功能",
-                        endActions = { DialogValueText(page.zygiskStatusLabel()) },
-                        onClick = { if (state.rootGranted) page.loadZygiskHookSettings() },
-                    )
                     SwitchPreference(
                         title = "拖拽分享",
-                        summary = "开启后可使用拖拽提取（依赖无障碍权限）",
+                        summary = "长按文字或图片，拖到目标即可分享",
                         checked = state.imageDragSharingEnabled,
-                        enabled = state.hookLoaded,
                         onCheckedChange = { checked ->
                             state.imageDragSharingEnabled = checked
                             page.setDragShareMasterEnabled(checked)
-                            page.saveZygiskHookSettings(imageDragSharing = checked)
                         },
                     )
                     ArrowPreference(
@@ -986,43 +851,15 @@ private fun MainPage(
                         enabled = state.imageDragSharingEnabled,
                         onClick = { onOpenRoute(VanRoute.ShareTargets) },
                     )
-                    SwitchPreference(
-                        title = "隐私窗口显示",
-                        summary = "开启可正常显示隐私窗口（必需开启Zygisk）",
-                        checked = state.secureWindowEnabled,
-                        enabled = state.hookLoaded,
-                        onCheckedChange = { checked ->
-                            state.secureWindowEnabled = checked
-                            page.saveZygiskHookSettings(secureWindow = checked)
-                        },
-                    )
-                    SwitchPreference(
-                        title = "顶部间距去除",
-                        summary = "开启可去除应用界面顶部的间距（必需开启Zygisk），部分应用无效",
-                        checked = state.statusBarOverlayEnabled,
-                        enabled = state.hookLoaded,
-                        onCheckedChange = { checked ->
-                            state.statusBarOverlayEnabled = checked
-                            page.saveZygiskHookSettings(statusBarOverlay = checked)
-                        },
+                    ArrowPreference(
+                        title = "实验性功能",
+                        summary = "自定义布局、平铺与窗口数量",
+                        onClick = { onOpenRoute(VanRoute.Experimental) },
                     )
                     ArrowPreference(
-                        title = "应用 Hook 设置",
-                        summary = "重启后生效",
-                        onClick = { showRebootDialog = true },
-                    )
-                    SwitchPreference(
-                        title = "记录日志",
-                        checked = state.logRecordingEnabled,
-                        onCheckedChange = { checked ->
-                            state.logRecordingEnabled = checked
-                            callbacks.saveLogRecordingEnabled(checked)
-                        },
-                    )
-                    ArrowPreference(
-                        title = "导出日志",
-                        endActions = { DialogValueText("导出") },
-                        onClick = { callbacks.exportSessionLog() },
+                        title = "诊断",
+                        summary = "设备信息、Hook 点位与日志导出",
+                        onClick = { onOpenRoute(VanRoute.Diagnostics) },
                     )
                     ArrowPreference(
                         title = "开源许可与第三方声明",
@@ -1047,83 +884,71 @@ private fun MainPage(
         
         
         
-        BuiltInDesktopDialog(page, showBuiltInDesktopDialog) { showBuiltInDesktopDialog = false }
         DefaultHomeDialog(page, showDefaultHomeDialog) { showDefaultHomeDialog = false }
         TopAppSortModeDialog(page, showTopAppSortDialog) { showTopAppSortDialog = false }
-        RebootConfirmDialog(
-            show = showRebootDialog,
-            onDismiss = { showRebootDialog = false },
-            onConfirm = {
-                showRebootDialog = false
-                callbacks.rebootDevice()
-            },
-        )
     }
 }
 
 @Composable
-private fun EnhancementStatusCard(
-    page: OneStepSettingsPage,
-    accessibilityEnabled: Boolean,
-) {
-    val state = page.state
-    val checks = listOf(
-        "KSU 模块" to state.moduleInstalled,
-        "ROOT 权限" to state.rootGranted,
-        "LSPosed" to (state.lsposedInstalled || state.lsposedBackendActive),
-        "无障碍" to accessibilityEnabled,
-    )
-    val missing = checks.filter { !it.second }.map { it.first }
-    val allReady = missing.isEmpty()
-    val dark = isSystemInDarkTheme()
-    val containerColor = when {
-        allReady && dark -> Color(0xFF1A3825)
-        allReady -> Color(0xFFDFFAE4)
-        dark -> Color(0xFF381A1A)
-        else -> Color(0xFFFAEEEE)
+private fun EnhancementStatusCard(page: OneStepSettingsPage) {
+    val workspaceConnected = page.state.workspaceConnected
+    VanStepStatusCard(
+        title = "LSPosed",
+        summary = if (workspaceConnected) "工作台窗口服务已连接" else "工作台窗口服务未连接",
+        ok = workspaceConnected,
+        modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+    ) {
+        Row {
+            StatusCheck(name = "LSPosed", ok = workspaceConnected, Modifier.weight(1f))
+        }
     }
-    val accentColor = if (allReady) Color(0xFF36D167) else Color(0xFFD13636)
-    val title = if (allReady) "Van Step 增强" else "功能尚完全启用"
-    val summary = if (allReady) {
-        "KSU 模块、ROOT、LSPosed 与无障碍均已就绪"
-    } else {
-        "尚未就绪：${missing.joinToString("、")}"
+}
+
+@Composable
+internal fun VanStepStatusCard(
+    title: String,
+    summary: String,
+    ok: Boolean?,
+    modifier: Modifier = Modifier,
+    footer: (@Composable () -> Unit)? = null,
+) {
+    val dark = isSystemInDarkTheme()
+    val containerColor = when (ok) {
+        true -> if (dark) Color(0xFF1A3825) else Color(0xFFDFFAE4)
+        false -> if (dark) Color(0xFF381A1A) else Color(0xFFFAEEEE)
+        null -> MiuixTheme.colorScheme.surface
     }
     Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 12.dp),
+        modifier = modifier.fillMaxWidth(),
         colors = CardDefaults.defaultColors(color = containerColor),
-        onClick = {
-            when {
-                !accessibilityEnabled -> page.openAccessibilitySettings()
-                !state.rootGranted -> page.requestRootAuthorization()
-                !state.moduleInstalled -> page.callbacks.openKernelSuManager()
-            }
-        },
     ) {
         Box(modifier = Modifier.fillMaxWidth()) {
-            Box(
-                modifier = Modifier
-                    .matchParentSize()
-                    .offset(x = 50.dp, y = 30.dp),
-                contentAlignment = Alignment.BottomEnd,
-            ) {
-                Icon(
-                    imageVector = if (allReady) {
-                        Icons.Rounded.CheckCircleOutline
-                    } else {
-                        Icons.Rounded.ErrorOutline
-                    },
-                    contentDescription = null,
-                    modifier = Modifier.size(150.dp),
-                    tint = accentColor.copy(alpha = 0.85f),
-                )
+            if (ok != null) {
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .offset(x = 50.dp, y = 30.dp),
+                    contentAlignment = Alignment.BottomEnd,
+                ) {
+                    Icon(
+                        imageVector = ImageVector.vectorResource(
+                            if (ok) R.drawable.ic_van_check_circle_outline else R.drawable.ic_van_error_outline,
+                        ),
+                        contentDescription = null,
+                        modifier = Modifier.size(150.dp),
+                        tint = (if (ok) Color(0xFF36D167) else Color(0xFFD13636)).copy(alpha = 0.85f),
+                    )
+                }
             }
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(16.dp),
+                    .then(if (footer == null) Modifier.heightIn(min = 112.dp) else Modifier)
+                    .padding(
+                        start = 16.dp, top = 16.dp, bottom = 16.dp,
+                        end = if (footer == null && ok != null) 88.dp else 16.dp,
+                    ),
+                verticalArrangement = if (footer == null) Arrangement.Center else Arrangement.Top,
             ) {
                 Text(
                     text = title,
@@ -1137,24 +962,13 @@ private fun EnhancementStatusCard(
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Medium,
                     color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.8f),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
-                Spacer(Modifier.height(14.dp))
-                Row {
-                    StatusCheck(name = checks[0].first, ok = checks[0].second, Modifier.weight(1f))
-                    StatusCheck(name = checks[1].first, ok = checks[1].second, Modifier.weight(1f))
+                if (footer != null) {
+                    Spacer(Modifier.height(14.dp))
+                    footer()
                 }
-                Spacer(Modifier.height(6.dp))
-                Row {
-                    StatusCheck(name = checks[2].first, ok = checks[2].second, Modifier.weight(1f))
-                    StatusCheck(name = checks[3].first, ok = checks[3].second, Modifier.weight(1f))
-                }
-                Spacer(Modifier.height(10.dp))
-                Text(
-                    text = "KSU · ROOT · LSPosed · 无障碍",
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.8f),
-                )
             }
         }
     }
@@ -1164,7 +978,11 @@ private fun EnhancementStatusCard(
 private fun StatusCheck(name: String, ok: Boolean, modifier: Modifier = Modifier) {
     Row(modifier = modifier, verticalAlignment = Alignment.CenterVertically) {
         Icon(
-            imageVector = if (ok) Icons.Rounded.CheckCircle else Icons.Rounded.Cancel,
+            imageVector = if (ok) {
+                Icons.Rounded.CheckCircle
+            } else {
+                ImageVector.vectorResource(R.drawable.ic_van_cancel)
+            },
             contentDescription = null,
             tint = if (ok) Color(0xFF36D167) else Color(0xFFD13636),
             modifier = Modifier.size(18.dp),
@@ -1213,6 +1031,7 @@ private fun AppIconView(icon: Drawable?) {
             ImageView(context)
         },
         update = { view -> view.setImageDrawable(drawable) },
+        onReset = { view -> view.setImageDrawable(null) },
         onRelease = { view -> view.setImageDrawable(null) },
         modifier = Modifier.size(38.dp),
     )
@@ -1286,44 +1105,6 @@ private fun ChoiceRow(
                 tint = MiuixTheme.colorScheme.primary,
                 modifier = Modifier.size(22.dp),
             )
-        }
-    }
-}
-
-@Composable
-private fun BuiltInDesktopDialog(
-    page: OneStepSettingsPage,
-    show: Boolean,
-    onDismiss: () -> Unit,
-) {
-    val state = page.state
-    OverlayDialog(
-        show = show,
-        title = "内置桌面",
-        onDismissRequest = onDismiss,
-        onDismissFinished = onDismiss,
-    ) {
-        
-        Column(Modifier.verticalScroll(rememberScrollState()).heightIn(max = 420.dp)) {
-            state.desktopApps.forEach { app ->
-                ChoiceRow(
-                    text = page.desktopDisplayName(app),
-                    selected = app.componentKey() == state.desktopComponentKey,
-                    icon = app.icon,
-                ) {
-                    page.callbacks.saveBuiltInDesktop(app)
-                    onDismiss()
-                }
-            }
-            if (state.desktopApps.isEmpty()) {
-                Text(
-                    text = "未找到可用的桌面应用",
-                    fontSize = 14.sp,
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth().padding(16.dp),
-                )
-            }
         }
     }
 }
@@ -1407,30 +1188,6 @@ private fun TopAppSortModeDialog(
 }
 
 @Composable
-private fun RebootConfirmDialog(
-    show: Boolean,
-    onDismiss: () -> Unit,
-    onConfirm: () -> Unit,
-) {
-    OverlayDialog(
-        show = show,
-        title = "重启设备",
-        summary = "Hook 设置更改将在重启后生效",
-        onDismissRequest = onDismiss,
-        onDismissFinished = onDismiss,
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.End,
-        ) {
-            TextButton(text = "取消", onClick = onDismiss)
-            Spacer(Modifier.width(12.dp))
-            TextButton(text = "重启", onClick = onConfirm)
-        }
-    }
-}
-
-@Composable
 private fun HyperDragPage(page: OneStepSettingsPage, onBack: () -> Unit) {
     
     
@@ -1439,333 +1196,317 @@ private fun HyperDragPage(page: OneStepSettingsPage, onBack: () -> Unit) {
     }
 }
 
-private enum class AppListSortMode { NONE, FREQUENCY, ALPHABETICAL }
+@Composable
+private fun GestureBlacklistPage(page: OneStepSettingsPage, onBack: () -> Unit) {
+    val context = page.context()
+    val resolver = context.contentResolver
+    var blocked by remember(context) { mutableStateOf(WorkspaceGestureBlacklist.load(context)) }
+    var search by remember { mutableStateOf("") }
+    DisposableEffect(context) {
+        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                blocked = WorkspaceGestureBlacklist.load(context)
+            }
+        }
+        resolver.registerContentObserver(WorkspaceGestureBlacklist.uri(), false, observer)
+        blocked = WorkspaceGestureBlacklist.load(context)
+        onDispose { resolver.unregisterContentObserver(observer) }
+    }
+    val apps = remember(page.state.topAppCandidates, page.state.defaultHomeCandidates) {
+        (page.state.topAppCandidates + page.state.defaultHomeCandidates)
+            .filter { it.packageName != context.packageName }
+            .associateBy { it.packageName }
+    }
+    val packages = remember(apps, blocked, search) {
+        (apps.keys + blocked).filter { name ->
+            name.contains(search, ignoreCase = true) || apps[name]?.label?.contains(search, ignoreCase = true) == true
+        }.sortedWith(compareByDescending<String> { it in blocked }.thenBy { apps[it]?.label?.lowercase() ?: it })
+    }
+    PageScaffold(title = "手势黑名单", onBack = onBack, compact = true) {
+        Column(Modifier.fillMaxSize()) {
+            TextField(
+                value = search,
+                onValueChange = { search = it },
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
+                    .workspaceTextInput(page),
+                label = "搜索应用名称或包名",
+                useLabelAsPlaceholder = true,
+                singleLine = true,
+            )
+            if (packages.isEmpty()) {
+                Text("没有匹配的应用", modifier = Modifier.padding(16.dp))
+            } else {
+                LazyColumn(Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
+                    items(packages, key = { it }) { name ->
+                        val app = apps[name]
+                        var icon by remember(name, app?.icon) { mutableStateOf(app?.icon) }
+                        LaunchedEffect(name, app?.icon) {
+                            if (icon == null) {
+                                icon = withContext(Dispatchers.IO) {
+                                    runCatching { context.packageManager.getApplicationIcon(name) }.getOrNull()
+                                        ?: context.packageManager.defaultActivityIcon
+                                }
+                            }
+                        }
+                        Card {
+                            SwitchPreference(
+                                title = app?.label ?: name,
+                                summary = name.takeIf { app != null },
+                                startAction = { AppIconView(icon) },
+                                checked = name in blocked,
+                                onCheckedChange = { WorkspaceGestureBlacklist.requestUpdate(context, name, it) },
+                            )
+                        }
+                    }
+                    item { Spacer(Modifier.height(16.dp)) }
+                }
+            }
+        }
+    }
+}
 
-private sealed class AppRow(val key: String) {
-    open val app: LauncherApp? get() = null
-
-    object Hint : AppRow("hint")
-    class Selected(override val app: LauncherApp, val selIndex: Int) : AppRow("sel-${app.instanceKey()}")
-    object UnselectedTitle : AppRow("unselected-title")
-    class Unselected(override val app: LauncherApp) : AppRow("unsel-${app.instanceKey()}")
-    object EmptyHint : AppRow("empty-hint")
-    object BottomSpace : AppRow("bottom-space")
+@Composable
+internal fun Modifier.workspaceTextInput(page: OneStepSettingsPage): Modifier {
+    val view = LocalView.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    var editing by remember { mutableStateOf(false) }
+    var windowFocused by remember(view) { mutableStateOf(view.hasWindowFocus()) }
+    DisposableEffect(view, page) {
+        val listener = android.view.ViewTreeObserver.OnWindowFocusChangeListener { windowFocused = it }
+        val observer = view.viewTreeObserver
+        observer.addOnWindowFocusChangeListener(listener)
+        onDispose {
+            if (observer.isAlive) observer.removeOnWindowFocusChangeListener(listener)
+            if (editing) page.callbacks.setWorkspaceSettingsEditing(false)
+        }
+    }
+    LaunchedEffect(page, editing) {
+        page.callbacks.setWorkspaceSettingsEditing(editing)
+    }
+    LaunchedEffect(editing, windowFocused) {
+        if (editing && windowFocused) {
+            withFrameNanos { }
+            if (view.hasWindowFocus()) keyboard?.show()
+        }
+    }
+    return onFocusChanged { editing = it.hasFocus }
 }
 
 @Composable
 private fun AppListPage(page: OneStepSettingsPage, onBack: () -> Unit) {
     val candidates = page.state.topAppCandidates
-    val context = page.context()
+    val candidatesByKey = remember(candidates) { candidates.associateBy { it.instanceKey() } }
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
-    var searchText by remember { mutableStateOf(TextFieldValue("")) }
-    
-    var sortMode by remember {
-        mutableStateOf(
-            when (page.state.topAppSortMode) {
-                1 -> AppListSortMode.FREQUENCY
-                2 -> AppListSortMode.ALPHABETICAL
-                else -> AppListSortMode.NONE
-            },
-        )
+    var search by remember { mutableStateOf("") }
+    var showAdded by remember { mutableStateOf(true) }
+    var sortMode by remember { mutableIntStateOf(page.state.topAppSortMode) }
+    var moved by remember { mutableStateOf(false) }
+    var showMenu by remember { mutableStateOf(false) }
+    var showAlphabet by remember { mutableStateOf(false) }
+    var initials by remember(candidates) { mutableStateOf(emptyMap<String, Char>()) }
+    LaunchedEffect(candidates) {
+        initials = withContext(Dispatchers.Default) {
+            candidates.associate { app -> app.instanceKey() to appNameInitial(app.label) }
+        }
     }
-    
-    
-    val lastUsedByPackage = page.state.topAppLastUsed
-    val launchCountsByPackage = page.state.topAppLaunchCounts
-    var showMoreMenu by remember { mutableStateOf(false) }
-    var indexPressed by remember { mutableStateOf(false) }
-    var indexLetter by remember { mutableStateOf('A') }
 
-    
     val selectedOrder = remember(candidates, page.state.selectedTopAppKeys) {
-        mutableStateListOf<String>().apply {
-            page.state.selectedTopAppKeys.forEach { key ->
-                if (!contains(key) && candidates.any { it.instanceKey() == key }) add(key)
+        val keys = page.state.selectedTopAppKeys.toHashSet()
+        mutableStateListOf<String>().apply { addAll(candidatesByKey.keys.filter(keys::contains)) }
+    }
+    val selectedKeys = remember(selectedOrder.toList()) { selectedOrder.toHashSet() }
+    val pinnedKeys = remember(page.state.topAppPinnedKeys) { page.state.topAppPinnedKeys.toHashSet() }
+    val lastUsed = page.state.topAppLastUsed
+    val launchCounts = page.state.topAppLaunchCounts
+    val comparator = remember(sortMode, initials, launchCounts, lastUsed) {
+        when (sortMode) {
+            1 -> compareByDescending<LauncherApp> { launchCounts[it.packageName] ?: 0 }
+                .then(compareByDescending { lastUsed[it.packageName] ?: 0L })
+                .then(alphabeticalComparator(initials))
+            2 -> alphabeticalComparator(initials)
+            else -> null
+        }
+    }
+    val addedOrder = remember(selectedOrder.toList(), pinnedKeys, candidatesByKey, comparator) {
+        val (pinned, rest) = selectedOrder.mapNotNull(candidatesByKey::get)
+            .partition { it.instanceKey() in pinnedKeys }
+        pinned + (comparator?.let { rest.sortedWith(it) } ?: rest)
+    }
+    val unadded = remember(candidates, selectedKeys, comparator) {
+        val rest = candidates.filter { it.instanceKey() !in selectedKeys }
+        comparator?.let { rest.sortedWith(it) } ?: rest
+    }
+    val query = search.trim()
+    val visibleApps = remember(addedOrder, unadded, query, showAdded) {
+        val apps = if (showAdded) addedOrder else unadded
+        if (query.isEmpty()) apps else apps.filter {
+            it.label.contains(query, ignoreCase = true) || it.packageName.contains(query, ignoreCase = true)
+        }
+    }
+    val indexByLetter = remember(visibleApps, initials) {
+        buildMap {
+            visibleApps.forEachIndexed { index, app ->
+                initials[app.instanceKey()]?.let { putIfAbsent(it, index) }
             }
-        }
-    }
-    
-    val pinnedKeys = remember(candidates, page.state.topAppPinnedKeys) {
-        mutableStateListOf<String>().apply {
-            page.state.topAppPinnedKeys.forEach { key -> if (!contains(key)) add(key) }
-        }
-    }
-    fun persistPinned() {
-        page.callbacks.saveTopAppPinnedKeys(LinkedHashSet(pinnedKeys))
-    }
-    fun togglePinned(key: String) {
-        if (!pinnedKeys.remove(key)) {
-            pinnedKeys.add(key)
-        }
-        persistPinned()
-    }
-    val keyToApp = remember(candidates) { candidates.associateBy { it.instanceKey() } }
-    
-    val initialByKey = remember(candidates) {
-        HashMap<String, Char>().also { map ->
-            candidates.forEach { map[it.instanceKey()] = appNameInitial(it.label) }
         }
     }
 
-    fun persistSelection() {
-        val fullOrder = ArrayList<String>(selectedOrder)
-        candidates.forEach { app ->
-            val key = app.instanceKey()
-            if (!fullOrder.contains(key)) {
-                fullOrder.add(key)
-            }
-        }
-        page.callbacks.saveTopAppList(fullOrder, LinkedHashSet(selectedOrder))
+    fun save(manual: Boolean = false) {
+        val selected = LinkedHashSet(selectedOrder)
+        page.callbacks.saveTopAppList(selectedOrder.toList() + candidatesByKey.keys.filter { it !in selected },
+            selected, manual)
     }
 
-    fun selectAll() {
-        selectedOrder.clear()
-        selectedOrder.addAll(keyToApp.keys)
-        persistSelection()
-    }
-
-    fun invertSelection() {
-        val current = selectedOrder.toHashSet()
-        selectedOrder.clear()
-        keyToApp.keys.forEach { key -> if (key !in current) selectedOrder.add(key) }
-        persistSelection()
-    }
-    val rows: List<AppRow> = remember(
-        selectedOrder.toList(),
-        candidates,
-        searchText.text,
-        sortMode,
-        lastUsedByPackage,
-        launchCountsByPackage,
-    ) {
-        val query = searchText.text.trim()
-        fun matches(app: LauncherApp): Boolean =
-            query.isEmpty() ||
-                app.label.contains(query, ignoreCase = true) ||
-                app.packageName.contains(query, ignoreCase = true)
-
-        
-        val lastUsed = lastUsedByPackage
-        val launchCounts = launchCountsByPackage
-        val comparator = when (sortMode) {
-            AppListSortMode.FREQUENCY ->
-                compareByDescending<LauncherApp> { launchCounts[it.packageName] ?: 0 }
-                    .then(compareByDescending { lastUsed[it.packageName] ?: 0L })
-                    .then(alphabeticalComparator(initialByKey))
-            AppListSortMode.ALPHABETICAL -> alphabeticalComparator(initialByKey)
-            AppListSortMode.NONE -> null
-        }
-        buildList {
-            add(AppRow.Hint)
-            
-            
-            data class SelectedEntry(val key: String, val selIndex: Int, val app: LauncherApp)
-            val entries = selectedOrder.mapIndexedNotNull { selIdx, key ->
-                keyToApp[key]?.let { SelectedEntry(key, selIdx, it) }
-            }
-            val pinnedEntries = entries.filter { it.key in pinnedKeys }
-            val unpinnedEntries = entries.filter { it.key !in pinnedKeys }
-            val sortedUnpinned = if (comparator != null) {
-                unpinnedEntries.sortedWith(compareBy(comparator) { it.app })
-            } else {
-                unpinnedEntries
-            }
-            (pinnedEntries + sortedUnpinned).forEach { entry ->
-                if (matches(entry.app)) {
-                    add(AppRow.Selected(entry.app, entry.selIndex))
-                }
-            }
-            val unselected = candidates.filter { candidate ->
-                !selectedOrder.contains(candidate.instanceKey()) && matches(candidate)
-            }
-            if (unselected.isNotEmpty()) {
-                add(AppRow.UnselectedTitle)
-                (if (comparator != null) unselected.sortedWith(comparator) else unselected)
-                    .forEach { add(AppRow.Unselected(it)) }
-            }
-            if (query.isNotEmpty() && none { it.app != null }) {
-                add(AppRow.EmptyHint)
-            }
-            add(AppRow.BottomSpace)
-        }
-    }
-
-    
-    val firstRowIndexByLetter = remember(rows) {
-        val map = HashMap<Char, Int>()
-        rows.forEachIndexed { index, row ->
-            val app = row.app ?: return@forEachIndexed
-            map.putIfAbsent(initialByKey[app.instanceKey()] ?: '#', index)
-        }
-        map
-    }
-
-    fun scrollToLetter(letter: Char) {
-        indexLetter = letter
-        firstRowIndexByLetter[letter]?.let { target ->
-            scope.launch { listState.animateScrollToItem(target) }
-        }
-    }
-
-    val dragDropState = rememberDragDropState(
+    val dragDrop = rememberDragDropState(
         lazyListState = listState,
-        onMove = { from, to ->
-            val fromRow = rows.getOrNull(from) as? AppRow.Selected ?: return@rememberDragDropState
-            val toRow = rows.getOrNull(to) as? AppRow.Selected ?: return@rememberDragDropState
-            if (from != to && fromRow.selIndex != toRow.selIndex) {
-                selectedOrder.add(toRow.selIndex, selectedOrder.removeAt(fromRow.selIndex))
+        canDrag = { key -> showAdded && key is String && key in selectedKeys },
+        onMove = move@{ from, to ->
+            if (from !is String || to !is String || (from in pinnedKeys) != (to in pinnedKeys)) return@move false
+            if (sortMode != 0) {
+                selectedOrder.clear()
+                selectedOrder.addAll(addedOrder.map { it.instanceKey() })
+                sortMode = 0
+            }
+            val fromIndex = selectedOrder.indexOf(from)
+            val toIndex = selectedOrder.indexOf(to)
+            if (fromIndex < 0 || toIndex < 0 || fromIndex == toIndex) return@move false
+            selectedOrder.add(toIndex, selectedOrder.removeAt(fromIndex))
+            moved = true
+            true
+        },
+        onDragFinished = {
+            if (moved) {
+                moved = false
+                save(manual = true)
             }
         },
-        onDragFinished = { persistSelection() },
     )
 
     PageScaffold(
-        title = "应用列表显示",
+        title = "应用列表",
         onBack = onBack,
+        compact = true,
         actions = {
-            
-            
-            IconButton(
-                onClick = {
-                    showMoreMenu = !showMoreMenu
-                },
-                modifier = Modifier.size(40.dp),
-            ) {
-                Icon(imageVector = Icons.Rounded.MoreVert, contentDescription = "更多")
+            IconButton(onClick = { showMenu = !showMenu }, modifier = Modifier.size(44.dp)) {
+                Icon(Icons.Rounded.MoreVert, contentDescription = "更多")
             }
         },
     ) {
         Column(Modifier.fillMaxSize()) {
             TextField(
-                value = searchText,
-                onValueChange = { searchText = it },
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                value = search,
+                onValueChange = { search = it },
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)
+                    .workspaceTextInput(page),
                 label = "搜索应用名称或包名",
                 useLabelAsPlaceholder = true,
                 singleLine = true,
-                leadingIcon = {
-                    Icon(
-                        imageVector = Icons.Rounded.Search,
-                        contentDescription = null,
-                        modifier = Modifier.size(20.dp),
-                    )
-                },
-                trailingIcon = if (searchText.text.isNotEmpty()) {
+                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(20.dp)) },
+                trailingIcon = if (search.isNotEmpty()) {
                     {
-                        IconButton(
-                            onClick = { searchText = TextFieldValue("") },
-                            modifier = Modifier.size(28.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = "清空搜索",
-                                modifier = Modifier.size(16.dp),
-                            )
+                        IconButton(onClick = { search = "" }, modifier = Modifier.size(40.dp)) {
+                            Icon(Icons.Rounded.Close, contentDescription = "清空搜索", modifier = Modifier.size(16.dp))
                         }
                     }
-                } else {
-                    null
-                },
+                } else null,
             )
-            Box(Modifier.fillMaxSize()) {
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier.fillMaxSize().dragContainer(dragDropState),
-                ) {
-                    itemsIndexed(rows, key = { _, row -> row.key }) { index, row ->
-                        val rowModifier = Modifier.animateItem(
-                            fadeInSpec = tween(durationMillis = 250),
-                            fadeOutSpec = tween(durationMillis = 200),
-                        )
-                        when (row) {
-                            is AppRow.Hint -> Text(
-                                text = "勾选要显示的应用，长按拖动调整顺序",
-                                fontSize = 13.sp,
-                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                modifier = rowModifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                            )
-                            is AppRow.Selected -> DraggableItem(dragDropState, index = index, modifier = rowModifier) {
-                                CandidateRow(
-                                    app = row.app,
-                                    selected = true,
-                                    pinned = row.app.instanceKey() in pinnedKeys,
-                                    onPinToggle = { togglePinned(row.app.instanceKey()) },
-                                    onToggle = { checked ->
-                                        if (!checked) {
-                                            selectedOrder.removeAt(row.selIndex)
-                                            persistSelection()
-                                        }
-                                    },
-                                )
-                            }
-                            is AppRow.UnselectedTitle -> Box(rowModifier) { SmallTitle(text = "未选中") }
-                            is AppRow.Unselected -> Box(rowModifier) {
-                                CandidateRow(
-                                    app = row.app,
-                                    selected = false,
-                                    onToggle = { checked ->
-                                        if (checked) {
-                                            selectedOrder.add(row.app.instanceKey())
-                                            persistSelection()
-                                        }
-                                    },
-                                )
-                            }
-                            is AppRow.EmptyHint -> Text(
-                                text = "未找到匹配的应用",
-                                fontSize = 14.sp,
-                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                textAlign = TextAlign.Center,
-                                modifier = rowModifier.fillMaxWidth().padding(vertical = 32.dp),
-                            )
-                            is AppRow.BottomSpace -> Spacer(Modifier.height(24.dp))
-                        }
+            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(true, false).forEach { added ->
+                    val selected = added == showAdded
+                    Box(Modifier.weight(1f).height(44.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (selected) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.surfaceVariant)
+                        .selectable(selected = selected, role = Role.Tab) {
+                            showAdded = added
+                            showAlphabet = false
+                            listState.requestScrollToItem(0)
+                        }, contentAlignment = Alignment.Center) {
+                        Text(if (added) "已添加 · ${selectedKeys.size}" else "未添加 · ${unadded.size}",
+                            fontSize = 13.sp,
+                            color = if (selected) MiuixTheme.colorScheme.onPrimary else MiuixTheme.colorScheme.onSurface)
                     }
                 }
-                if (searchText.text.isBlank()) {
-                    AlphabetIndexBar(
-                        availableLetters = firstRowIndexByLetter.keys,
-                        pressed = indexPressed,
-                        currentLetter = indexLetter,
-                        modifier = Modifier
-                            .align(Alignment.CenterEnd)
-                            .fillMaxHeight(0.72f)
-                            .padding(end = 2.dp),
-                        onLetterChange = { letter -> scrollToLetter(letter) },
-                        onPressedChange = { indexPressed = it },
-                    )
-                    
-                    Box(modifier = Modifier.align(Alignment.CenterEnd).padding(end = 52.dp)) {
-                        
-                        androidx.compose.animation.AnimatedVisibility(
-                            visible = indexPressed,
-                            enter = fadeIn() + scaleIn(initialScale = 0.5f),
-                            exit = fadeOut(),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(56.dp)
-                                    .clip(CircleShape)
-                                    .background(MiuixTheme.colorScheme.primary),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = indexLetter.toString(),
-                                    color = MiuixTheme.colorScheme.onPrimary,
-                                    fontSize = 26.sp,
-                                    fontWeight = FontWeight.Bold,
-                                )
+            }
+            if (showAdded && visibleApps.isNotEmpty()) {
+                Text("长按应用调整顺序", modifier = Modifier.padding(start = 16.dp, bottom = 6.dp),
+                    fontSize = 12.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+            }
+            if (showAlphabet && indexByLetter.isNotEmpty()) {
+                Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
+                    Column(Modifier.padding(8.dp)) {
+                        INDEX_LETTERS.filter(indexByLetter::containsKey).chunked(6).forEach { letters ->
+                            Row {
+                                letters.forEach { letter ->
+                                    Box(Modifier.weight(1f).height(42.dp).clickable {
+                                        showAlphabet = false
+                                        scope.launch { listState.scrollToItem(indexByLetter.getValue(letter)) }
+                                    }, contentAlignment = Alignment.Center) {
+                                        Text(letter.toString(), color = MiuixTheme.colorScheme.primary)
+                                    }
+                                }
+                                repeat(6 - letters.size) { Spacer(Modifier.weight(1f)) }
                             }
                         }
                     }
                 }
             }
+            if (visibleApps.isEmpty()) {
+                Text(if (query.isNotEmpty()) "没有匹配的应用" else if (showAdded) "尚未添加应用" else "应用已全部添加",
+                    modifier = Modifier.fillMaxWidth().padding(20.dp),
+                    textAlign = TextAlign.Center, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+            } else {
+                val listModifier = Modifier.fillMaxSize().padding(horizontal = 12.dp)
+                LazyColumn(
+                    state = listState,
+                    modifier = if (showAdded) listModifier.dragContainer(dragDrop) else listModifier,
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    items(visibleApps, key = { it.instanceKey() }, contentType = { "app" }) { app ->
+                        val key = app.instanceKey()
+                        if (showAdded) {
+                            DraggableItem(dragDrop, itemKey = key) {
+                                CandidateRow(app = app, selected = true, pinned = key in pinnedKeys, onPinToggle = {
+                                    val next = LinkedHashSet(pinnedKeys)
+                                    if (!next.remove(key)) next.add(key)
+                                    page.callbacks.saveTopAppPinnedKeys(next)
+                                }, onToggle = {
+                                    if (selectedOrder.remove(key)) save()
+                                })
+                            }
+                        } else {
+                            CandidateRow(app = app, selected = false, onToggle = {
+                                if (key !in selectedKeys) {
+                                    selectedOrder.add(key)
+                                    save()
+                                }
+                            })
+                        }
+                    }
+                    item(key = "bottom-space") { Spacer(Modifier.height(20.dp)) }
+                }
+            }
         }
-        if (showMoreMenu) {
-            AppListMenuPopup(onDismiss = { showMoreMenu = false }) {
-                AppListMenuItem(text = "全选", onClick = { showMoreMenu = false; selectAll() })
-                AppListMenuItem(text = "反选", onClick = { showMoreMenu = false; invertSelection() })
+        if (showMenu) {
+            AppListMenuPopup(onDismiss = { showMenu = false }) {
+                AppListMenuItem(text = "全选", onClick = {
+                    showMenu = false
+                    selectedOrder.clear()
+                    selectedOrder.addAll(candidatesByKey.keys)
+                    save()
+                })
+                AppListMenuItem(text = "反选", onClick = {
+                    showMenu = false
+                    val inverted = candidatesByKey.keys.filterNot(selectedKeys::contains)
+                    selectedOrder.clear()
+                    selectedOrder.addAll(inverted)
+                    save()
+                })
+                if (indexByLetter.isNotEmpty()) {
+                    AppListMenuItem(text = if (showAlphabet) "收起字母索引" else "按首字母跳转",
+                        onClick = { showMenu = false; showAlphabet = !showAlphabet })
+                }
             }
         }
     }
@@ -1800,10 +1541,14 @@ private fun ShareTargetsPage(page: OneStepSettingsPage, onBack: () -> Unit) {
 
     val dragDropState = rememberDragDropState(
         lazyListState = listState,
-        onMove = { from, to ->
-            if (from != to && from in order.indices && to in order.indices) {
-                order.add(to, order.removeAt(from))
-            }
+        canDrag = { it is String && keyToEntry.containsKey(it) },
+        onMove = move@{ fromKey, toKey ->
+            if (fromKey !is String || toKey !is String) return@move false
+            val from = order.indexOf(fromKey)
+            val to = order.indexOf(toKey)
+            if (from < 0 || to < 0 || from == to) return@move false
+            order.add(to, order.removeAt(from))
+            true
         },
         onDragFinished = { persist() },
     )
@@ -1824,10 +1569,10 @@ private fun ShareTargetsPage(page: OneStepSettingsPage, onBack: () -> Unit) {
                 state = listState,
                 modifier = Modifier.fillMaxSize().dragContainer(dragDropState),
             ) {
-                itemsIndexed(order, key = { _, key -> key }) { index, key ->
-                    val entry = keyToEntry[key] ?: return@itemsIndexed
+                items(order, key = { it }) { key ->
+                    val entry = keyToEntry[key] ?: return@items
                     val isPinned = key in pinned
-                    DraggableItem(dragDropState, index = index) {
+                    DraggableItem(dragDropState, itemKey = key) {
                         ShareTargetRow(entry, isPinned) { togglePinned(key) }
                     }
                 }
@@ -1875,7 +1620,7 @@ private fun ShareTargetRow(
             modifier = Modifier.size(34.dp),
         ) {
             Icon(
-                imageVector = Icons.Filled.PushPin,
+                imageVector = ImageVector.vectorResource(R.drawable.ic_van_push_pin),
                 contentDescription = if (pinned) "取消置顶" else "置顶",
                 tint = if (pinned) MiuixTheme.colorScheme.primary
                 else MiuixTheme.colorScheme.onSurfaceVariantSummary,
@@ -1893,48 +1638,39 @@ private fun CandidateRow(
     onPinToggle: (() -> Unit)? = null,
     onToggle: (Boolean) -> Unit,
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 60.dp)
-            .padding(horizontal = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (selected) {
-            DragHandleIcon()
-            Spacer(Modifier.width(10.dp))
-        }
-        AppIconView(icon = app.icon)
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Text(text = app.label, fontSize = 16.sp)
-            Text(
-                text = app.packageName,
-                fontSize = 11.sp,
-                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-            )
-        }
-        if (onPinToggle != null) {
-            
-            
-            IconButton(
-                onClick = onPinToggle,
-                modifier = Modifier.size(34.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.PushPin,
-                    contentDescription = if (pinned) "取消置顶" else "置顶",
-                    tint = if (pinned) MiuixTheme.colorScheme.primary
-                    else MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                    modifier = Modifier.size(18.dp),
+    Card {
+        Row(
+            modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(start = 12.dp, end = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            AppIconView(icon = app.icon)
+            Column(Modifier.weight(1f).padding(start = 10.dp, end = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(text = app.label, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    text = app.packageName,
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                 )
             }
-            Spacer(Modifier.width(2.dp))
+            if (onPinToggle != null) {
+                IconButton(onClick = onPinToggle, modifier = Modifier.size(44.dp)) {
+                    Icon(
+                        imageVector = ImageVector.vectorResource(R.drawable.ic_van_push_pin),
+                        contentDescription = if (pinned) "取消置顶" else "置顶",
+                        tint = if (pinned) MiuixTheme.colorScheme.primary
+                        else MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+            Checkbox(
+                state = if (selected) ToggleableState.On else ToggleableState.Off,
+                onClick = { onToggle(!selected) },
+            )
         }
-        Checkbox(
-            state = if (selected) ToggleableState.On else ToggleableState.Off,
-            onClick = { onToggle(!selected) },
-        )
     }
 }
 
@@ -1989,65 +1725,6 @@ private fun AppListMenuItem(text: String, onClick: () -> Unit) {
 }
 
 private val INDEX_LETTERS: List<Char> = ('A'..'Z') + '#'
-
-@Composable
-private fun AlphabetIndexBar(
-    availableLetters: Set<Char>,
-    pressed: Boolean,
-    currentLetter: Char,
-    onLetterChange: (Char) -> Unit,
-    onPressedChange: (Boolean) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Column(
-        modifier = modifier
-            .width(24.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .pointerInput(Unit) {
-                awaitEachGesture {
-                    awaitFirstDown(requireUnconsumed = false).consume()
-                    onPressedChange(true)
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        val change = event.changes.firstOrNull() ?: break
-                        if (!change.pressed) break
-                        change.consume()
-                        onLetterChange(letterAt(change.position.y, size.height.toFloat()))
-                    }
-                    onPressedChange(false)
-                }
-            },
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.SpaceEvenly,
-    ) {
-        INDEX_LETTERS.forEach { letter ->
-            val active = pressed && letter == currentLetter
-            
-            val scale by animateFloatAsState(if (active) 1.6f else 1f)
-            val color = when {
-                active || letter == currentLetter -> MiuixTheme.colorScheme.primary
-                availableLetters.contains(letter) -> MiuixTheme.colorScheme.onSurfaceVariantSummary
-                else -> MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = 0.35f)
-            }
-            Text(
-                text = letter.toString(),
-                fontSize = 10.sp,
-                fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
-                color = color,
-                modifier = Modifier.graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
-                },
-            )
-        }
-    }
-}
-
-private fun letterAt(y: Float, barHeight: Float): Char {
-    if (barHeight <= 0f) return 'A'
-    val index = ((y / barHeight) * INDEX_LETTERS.size).toInt().coerceIn(0, INDEX_LETTERS.lastIndex)
-    return INDEX_LETTERS[index]
-}
 
 private fun alphabeticalComparator(initialByKey: Map<String, Char>): Comparator<LauncherApp> {
     val collator = Collator.getInstance(Locale.CHINA)

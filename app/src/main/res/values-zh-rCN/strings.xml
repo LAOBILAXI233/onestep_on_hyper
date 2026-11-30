@@ -1,7 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <resources xmlns:android="http://schemas.android.com/apk/res/android" xmlns:xliff="urn:oasis:names:tc:xliff:document:1.2">
     <string name="scroll_to_top">回到顶部</string>
-    <string name="app_name">Van Step</string>
     <string name="topbar_photo">最近媒体</string>
     <string name="topbar_file">近期文件</string>
     <string name="topbar_clipboard">剪贴板</string>
@@ -18,7 +17,7 @@
     <string name="top_move_right">工作区向右</string>
     <string name="top_rotate">强制旋转主任务</string>
     <string name="top_settings">设置</string>
-    <string name="top_exit">退出 Van Step</string>
+    <string name="top_exit">退出 VanStep</string>
     <string name="glass_panel_accessibility_title">工作区快捷操作</string>
     <string name="title_photo">最近媒体</string>
     <string name="title_file">近期的文件</string>

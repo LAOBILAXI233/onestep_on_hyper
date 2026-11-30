@@ -47,6 +47,9 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 
 final class DragShareController {
     private static final String TAG = "DragShare/UI";
@@ -78,6 +81,8 @@ final class DragShareController {
     private final BackgroundTouchBlocker backgroundTouchBlocker;
     private final OverlayWindowPolicy windowPolicy;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final ExecutorService targetLoader = Executors.newSingleThreadExecutor();
+    private Future<?> targetQuery;
     private final DragShareToast dragShareToast;
     private final Runnable edgeScrollRunnable = new Runnable() {
         @Override
@@ -146,7 +151,6 @@ final class DragShareController {
     private volatile boolean destroyed;
     
     private boolean workspaceMode;
-    private Boolean workspaceModeOverride;
     
     private boolean panelDragSession;
     private Runnable sessionTeardownListener;
@@ -268,8 +272,9 @@ final class DragShareController {
     DragShareController(Context context, OverlayWindowPolicy windowPolicy) {
         this.context = context;
         this.windowManager = (WindowManager) context.getSystemService(Context.WINDOW_SERVICE);
-        this.backgroundTouchBlocker = new BackgroundTouchBlocker(context);
         this.windowPolicy = windowPolicy == null ? OverlayWindowPolicy.portal() : windowPolicy;
+        this.backgroundTouchBlocker = "system".equals(this.windowPolicy.sourceName)
+                ? null : new BackgroundTouchBlocker(context);
         this.dragShareToast = new DragShareToast(context, this.windowPolicy);
     }
 
@@ -290,10 +295,16 @@ final class DragShareController {
             float initialX,
             float initialY,
             DragShareSettings loadedSettings) {
+        show(content, initialX, initialY, initialX, initialY, loadedSettings, null);
+    }
+
+    void show(CapturedContent content, float sourceX, float sourceY,
+            float initialX, float initialY, DragShareSettings loadedSettings, Boolean workspaceSource) {
         if (content == null) {
             return;
         }
-        runOnMain(() -> showOnMain(content, initialX, initialY, loadedSettings));
+        runOnMain(() -> showOnMain(content, sourceX, sourceY, initialX, initialY,
+                loadedSettings, workspaceSource));
     }
 
     void showPanelTextDrag(
@@ -322,17 +333,16 @@ final class DragShareController {
                 return;
             }
             sessionTeardownListener = onFinished;
-            workspaceModeOverride = Boolean.TRUE;
             panelDragSession = true;
             CapturedContent content = CapturedContent.text(
                     text, context.getPackageName(), null);
-            showOnMain(content, initialX, initialY, loaded);
+            showOnMain(content, initialX, initialY, initialX, initialY, loaded, true);
             if (!active && sessionTeardownListener != null) {
                 
                 Runnable listener = sessionTeardownListener;
                 sessionTeardownListener = null;
                 listener.run();
-                workspaceModeOverride = null;
+                panelDragSession = false;
             }
         });
     }
@@ -425,7 +435,7 @@ final class DragShareController {
             if (active) {
                 cancelGestureOnMain();
             } else {
-                backgroundTouchBlocker.stop();
+                if (backgroundTouchBlocker != null) backgroundTouchBlocker.stop();
                 if (!isPreviewExitPending()) {
                     removeGestureViews();
                 }
@@ -442,17 +452,21 @@ final class DragShareController {
                 session.cancelled = true;
             }
             stopEdgeScroll();
-            backgroundTouchBlocker.stop();
+            if (backgroundTouchBlocker != null) backgroundTouchBlocker.stop();
             removeGestureViews();
+            targetLoader.shutdownNow();
             dragShareToast.close();
         });
     }
 
     private void showOnMain(
             CapturedContent payload,
+            float sourceX,
+            float sourceY,
             float requestedInitialX,
             float requestedInitialY,
-            DragShareSettings loadedSettings) {
+            DragShareSettings loadedSettings,
+            Boolean workspaceSource) {
         if (destroyed) {
             pendingPortalHostFloatWindowSuppression = false;
             return;
@@ -483,7 +497,7 @@ final class DragShareController {
         simpleMenuPosition = effectiveSimpleMenuPosition();
         palette = OverlayColors.from(settings);
         stopEdgeScroll();
-        backgroundTouchBlocker.stop();
+        if (backgroundTouchBlocker != null) backgroundTouchBlocker.stop();
         removeGestureViews();
 
         if (!settings.isSharingEnabled(payload.isImage())) {
@@ -508,7 +522,6 @@ final class DragShareController {
             }
             active = true;
             pendingPortalHostFloatWindowSuppression = false;
-            registerNearHandSensorIfNeeded();
             traceAccessibility("overlay added kind=" + payload.kind);
         } catch (Throwable error) {
             pendingPortalHostFloatWindowSuppression = false;
@@ -519,10 +532,6 @@ final class DragShareController {
             return;
         }
 
-        boolean hasRequestedInitialPoint = Float.isFinite(requestedInitialX)
-                && requestedInitialX >= 0f
-                && Float.isFinite(requestedInitialY)
-                && requestedInitialY >= 0f;
         float initialX = Float.isFinite(requestedInitialX) && requestedInitialX >= 0f
                 ? requestedInitialX
                 : screenWidth / 2f;
@@ -531,45 +540,26 @@ final class DragShareController {
                 : Math.max(topInset + dp(80), screenHeight * 0.32f);
         lastX = initialX;
         lastY = initialY;
-        simpleMenuStartX = initialX;
-        simpleMenuStartY = initialY;
-        simpleMenuStartPointCaptured = hasRequestedInitialPoint;
-        
-        
-        if (workspaceModeOverride != null) {
-            workspaceMode = workspaceModeOverride;
-            workspaceModeOverride = null;
-        } else {
-            workspaceMode = HyperDragDropBridge.insideWorkspace(initialX, initialY);
-        }
+        simpleMenuStartPointCaptured = Float.isFinite(sourceX) && sourceX >= 0f
+                && Float.isFinite(sourceY) && sourceY >= 0f;
+        simpleMenuStartX = simpleMenuStartPointCaptured ? sourceX : initialX;
+        simpleMenuStartY = simpleMenuStartPointCaptured ? sourceY : initialY;
+
+        workspaceMode = workspaceSource != null ? workspaceSource
+                : HyperDragDropBridge.insideWorkspace(simpleMenuStartX, simpleMenuStartY);
+        workspaceMode = workspaceMode && HyperDragDropBridge.dragStarted(
+                payload.mimeType(), payload.isImage(), panelDragSession);
         if (workspaceMode) {
-            HyperDragDropBridge.dragStarted(
-                    payload.mimeType(), payload.isImage(), panelDragSession);
+            HyperDragDropBridge.dragMoved(initialX, initialY);
+        } else {
+            loadMenuTargets(session, settings);
         }
         updatePreviewPosition(initialX, initialY);
         updatePortalPullEffect(initialX, initialY);
         startPreviewEnterAnimation();
 
-        
-        
-        shareTargets = safeQueryTargets(payload);
-        if (!workspaceMode) {
-            createMenu();
-            if (isCircleStyle() && circleMenuView != null && circleMenuParams != null) {
-                try {
-                    circleMenuView.setVisibility(View.VISIBLE);
-                    windowManager.addView(circleMenuView, circleMenuParams);
-                    updateCirclePointer(initialX, initialY);
-                } catch (Throwable error) {
-                    log("unable to add circle menu overlay", error);
-                    circleMenuView.collapse();
-                    circleMenuView = null;
-                    circleMenuParams = null;
-                }
-            }
-        }
         log("preview shown kind=" + payload.kind
-                + " targets=" + shareTargets.size()
+                + " workspace=" + workspaceMode
                 + " style=" + settings.uiStyle
                 + " blockBackground=" + settings.blockBackgroundScroll
                 + " at=" + Math.round(initialX) + "," + Math.round(initialY));
@@ -605,18 +595,41 @@ final class DragShareController {
         }
     }
 
-    private List<ShareTarget> safeQueryTargets(CapturedContent payload) {
+    private void loadMenuTargets(Session loadingSession, DragShareSettings loadedSettings) {
+        targetQuery = targetLoader.submit(() -> {
+            List<ShareTarget> targets = queryMenuTargets(loadingSession.payload, loadedSettings);
+            mainHandler.post(() -> {
+                if (destroyed || !active || session != loadingSession) return;
+                targetQuery = null;
+                shareTargets = targets;
+                createMenu();
+                if (isCircleStyle() && circleMenuView != null && circleMenuParams != null) {
+                    try {
+                        circleMenuView.setVisibility(View.VISIBLE);
+                        windowManager.addView(circleMenuView, circleMenuParams);
+                    } catch (Throwable error) {
+                        log("unable to add circle menu overlay", error);
+                        circleMenuView.collapse();
+                        circleMenuView = null;
+                        circleMenuParams = null;
+                    }
+                }
+                registerNearHandSensorIfNeeded();
+                handlePointerOnMain(lastX, lastY);
+                log("share targets ready count=" + targets.size());
+            });
+        });
+    }
+
+    private List<ShareTarget> queryMenuTargets(CapturedContent payload,
+            DragShareSettings loadedSettings) {
+        List<ShareTarget> queried = List.of();
         try {
-            List<ShareTarget> queried = ShareTargetRepository.query(context, payload);
-            return ShareTargetRepository.applySettings(
-                    context,
-                    queried,
-                    settings,
-                    payload != null && payload.isImage());
+            queried = ShareTargetRepository.query(context, payload);
         } catch (Throwable error) {
             log("share target query failed", error);
-            return new ArrayList<>();
         }
+        return ShareTargetRepository.applySettings(context, queried, loadedSettings, payload.isImage());
     }
 
     private void createPreview(CapturedContent payload) {
@@ -1028,12 +1041,12 @@ final class DragShareController {
         }
         lastX = x;
         lastY = y;
-        updatePreviewPosition(x, y);
         if (workspaceMode) {
-            
             HyperDragDropBridge.dragMoved(x, y);
+            updatePreviewPosition(x, y);
             return;
         }
+        updatePreviewPosition(x, y);
         updatePortalPullEffect(x, y);
         if (isCircleStyle()) {
             updateCirclePointer(x, y);
@@ -1359,7 +1372,7 @@ final class DragShareController {
     }
 
     private void showMenuOnMain() {
-        if (menuShown) {
+        if (menuShown || targetQuery != null) {
             return;
         }
         if (isCircleStyle()) {
@@ -1610,7 +1623,7 @@ final class DragShareController {
         }
         active = false;
         stopEdgeScroll();
-        backgroundTouchBlocker.stop();
+        if (backgroundTouchBlocker != null) backgroundTouchBlocker.stop();
         if (afterDeactivate != null) {
             afterDeactivate.run();
         }
@@ -1635,6 +1648,7 @@ final class DragShareController {
         } else if (finished != null && finished.pendingTarget == null) {
             finished.cancelled = true;
         }
+        if (panelDragSession) notifySessionTeardownListener();
         removeGestureViews(true);
     }
 
@@ -1705,10 +1719,8 @@ final class DragShareController {
         }
         active = false;
         stopEdgeScroll();
-        backgroundTouchBlocker.stop();
-        if (workspaceMode) {
-            HyperDragDropBridge.dragEnded();
-        }
+        if (backgroundTouchBlocker != null) backgroundTouchBlocker.stop();
+        if (workspaceMode) HyperDragDropBridge.dragEnded();
         notifySessionTeardownListener();
         removeGestureViews(true);
         if (session != null && session.pendingTarget == null) {
@@ -1898,6 +1910,14 @@ final class DragShareController {
         int maxLeft = Math.max(minLeft, screenWidth - previewWidth - dp(8));
         int minTop = topInset + dp(8);
         int maxTop = Math.max(minTop, screenHeight - bottomInset - previewHeight - dp(8));
+        if (workspaceMode) {
+            int shareBottom = HyperDragDropBridge.shareControlsBottomOnScreen();
+            if (shareBottom > 0) minTop = Math.max(minTop, shareBottom + dp(8));
+            boolean fits = minTop <= maxTop;
+            if (modernPreviewWindow != null) modernPreviewWindow.setVisible(fits);
+            else previewView.setVisibility(fits ? View.VISIBLE : View.INVISIBLE);
+            if (!fits) return;
+        }
         if (menuShown) {
             if (isVerticalSimpleMenu()) {
                 if (simpleMenuPosition == DragShareSettings.SIMPLE_MENU_POSITION_LEFT) {
@@ -1911,10 +1931,11 @@ final class DragShareController {
                 maxTop = Math.max(minTop, menuTop - previewHeight - margin);
             }
         }
-        previewParams.x = GestureMath.clamp(
-                Math.round(x - previewWidth / 2f), minLeft, maxLeft);
-        previewParams.y = GestureMath.clamp(
-                Math.round(y - previewHeight - dp(20)), minTop, maxTop);
+        int left = GestureMath.clamp(Math.round(x - previewWidth / 2f), minLeft, maxLeft);
+        int top = GestureMath.previewTop(y, previewHeight, dp(20), minTop, maxTop);
+        if (previewParams.x == left && previewParams.y == top) return;
+        previewParams.x = left;
+        previewParams.y = top;
         updateOverlayLayout(previewView, modernPreviewWindow, previewParams);
     }
 
@@ -2046,6 +2067,11 @@ final class DragShareController {
     }
 
     private void removeGestureViews(boolean animatePreviewExit) {
+        if (targetQuery != null) {
+            targetQuery.cancel(true);
+            targetQuery = null;
+        }
+        shareTargets = new ArrayList<>();
         unregisterNearHandSensor();
         cancelModernMenuDispose();
         cancelLinearMenuFadeOut();
@@ -2341,7 +2367,7 @@ final class DragShareController {
             return;
         }
         backgroundBlockAttempted = true;
-        if (!backgroundTouchBlocker.start()) {
+        if (backgroundTouchBlocker != null && !backgroundTouchBlocker.start()) {
             log("background scroll lock unavailable; continuing without it");
         }
     }

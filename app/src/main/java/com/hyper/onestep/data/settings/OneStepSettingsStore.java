@@ -24,6 +24,7 @@ public final class OneStepSettingsStore {
     private static final String PREFS_NAME = "onestep_settings";
     private static final String DIRECT_BOOT_PREFS_NAME = "onestep_direct_boot";
     private static final String PREF_BACKGROUND_URI = "background_uri";
+    private static final String PREF_BACKGROUND_BLUR_ENABLED = "background_blur_enabled";
     private static final String PREF_GRID_ROWS = "grid_rows";
     private static final String PREF_GRID_COLUMNS = "grid_columns";
     private static final String PREF_TOP_APP_ICON_SCALE = "top_app_icon_scale";
@@ -145,8 +146,9 @@ public final class OneStepSettingsStore {
                 preferences.getBoolean(PREF_STATUS_BAR_SPACING_ENABLED, false),
                 preferences.getBoolean(PREF_BOTTOM_GESTURE_SPACING_ENABLED, false),
                 verticalWindowLayout,
-                OneStepSettings.sanitizeAllowedSideWindowCount(preferences.getInt(
-                        PREF_SIDE_WINDOW_COUNT, OneStepSettings.DEFAULT_SIDE_WINDOWS)),
+                OneStepSettings.sanitizeSideWindowCount(preferences.getInt(
+                        PREF_SIDE_WINDOW_COUNT, OneStepSettings.DEFAULT_SIDE_WINDOWS),
+                        OneStepSettings.MAX_UNLOCKED_SIDE_WINDOWS),
                 OneStepSettings.sanitizeTopNavVerticalMarginScale(
                         loadTopNavVerticalMarginScale()),
                 OneStepSettings.sanitizeOneStepTriggerAreaScale(
@@ -164,6 +166,14 @@ public final class OneStepSettingsStore {
 
     public void saveBackgroundUri(Uri uri) {
         preferences.edit().putString(PREF_BACKGROUND_URI, uri.toString()).apply();
+    }
+
+    public boolean isBackgroundBlurEnabled() {
+        return preferences.getBoolean(PREF_BACKGROUND_BLUR_ENABLED, true);
+    }
+
+    public void saveBackgroundBlurEnabled(boolean enabled) {
+        preferences.edit().putBoolean(PREF_BACKGROUND_BLUR_ENABLED, enabled).apply();
     }
 
     public void saveGridLayout(int rows, int columns) {

@@ -4,6 +4,7 @@ public final class OneStepSettings {
     public static final int MIN_SIDE_WINDOWS = 3;
     public static final int DEFAULT_SIDE_WINDOWS = 3;
     public static final int MAX_SIDE_WINDOWS = 6;
+    public static final int MAX_UNLOCKED_SIDE_WINDOWS = 20;
     public static final int DESKTOP_PAGE_ROWS = 4;
     public static final int DESKTOP_PAGE_COLUMNS = 3;
     public static final int TOP_NAV_HEIGHT_DEFAULT_DP = 66;
@@ -133,7 +134,11 @@ public final class OneStepSettings {
     }
 
     public static int sanitizeSideWindowCount(int count) {
-        return clamp(count, MIN_SIDE_WINDOWS, MAX_SIDE_WINDOWS);
+        return sanitizeSideWindowCount(count, MAX_SIDE_WINDOWS);
+    }
+
+    public static int sanitizeSideWindowCount(int count, int limit) {
+        return clamp(count, MIN_SIDE_WINDOWS, limit);
     }
 
     public static int sanitizeAllowedSideWindowCount(int count) {

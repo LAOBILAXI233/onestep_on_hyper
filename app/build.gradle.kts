@@ -3,8 +3,6 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
-val zygiskHookRuntime by configurations.creating
-
 abstract class GenerateLegalAssetsTask : org.gradle.api.DefaultTask() {
     @get:org.gradle.api.tasks.InputFiles
     @get:org.gradle.api.tasks.PathSensitive(org.gradle.api.tasks.PathSensitivity.NONE)
@@ -48,8 +46,8 @@ android {
         minSdk = 29
         targetSdk = 36
         maxSdk = 37
-        versionCode = 104
-        versionName = "1.3.0"
+        versionCode = 105
+        versionName = "2.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -73,6 +71,10 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
+        aidl = true
+    }
+    lint {
+        baseline = file("lint-baseline.xml")
     }
     externalNativeBuild {
         cmake {
@@ -83,42 +85,6 @@ android {
     ndkVersion = "26.1.10909125"
 }
 
-val legacyExclusions = listOf(
-    "**/view/MainDisplayView.java",
-    "**/view/TaskSwitcherView.java",
-    "**/view/WindowAnimationController.java",
-    "**/view/HostedTouchForwarder.java",
-    "**/view/DisplayHostGeometry.java",
-    "**/view/SideView.java",
-    "**/view/SidebarRootView.java",
-    "**/view/SidebarListView.java",
-    "**/view/SidebarAdapter.java",
-    "**/view/Trash.java",
-    "**/view/AppListAdapter.java",
-    "**/view/ResolveInfoListAdapter.java",
-    "**/view/ContactListAdapter.java",
-    "**/view/OngoingAdapter.java",
-    "**/view/FloatText.java",
-    "**/util/ContactManager.java",
-    "**/util/ContactItem.java",
-    "**/util/DingDingContact.java",
-    "**/util/WechatContact.java",
-    "**/util/MailContact.java",
-    "**/util/MmsContact.java",
-    "**/util/MailContactsHelper.java",
-    "**/util/AddContactManager.java",
-    "**/util/OngoingManager.java",
-    "**/util/OngoingItem.java",
-    "**/util/MiuiMirrorDragBridge.java",
-    "**/util/ResolveInfoManager.java",
-    "**/util/ResolveInfoGroup.java",
-    "**/action/UninstallAction.java",
-)
-
-tasks.withType<JavaCompile>().configureEach {
-    exclude(legacyExclusions)
-}
-
 androidComponents {
     onVariants(selector().all()) { variant ->
         variant.sources.assets?.addGeneratedSourceDirectory(generateLegalAssets) {
@@ -127,14 +93,11 @@ androidComponents {
     }
 }
 
-val prepareZygiskHookRuntime = tasks.register<Sync>("prepareZygiskHookRuntime") {
-    from(zygiskHookRuntime.incoming.artifacts.resolvedArtifacts.map { artifacts ->
-        artifacts.map { zipTree(it.file) }
-    })
-    include("classes.dex")
-    include("jni/arm64-v8a/**")
-    include("jni/armeabi-v7a/**")
-    into(layout.buildDirectory.dir("zygisk-hook-runtime"))
+val frameworkStubClasspath = files(androidComponents.sdkComponents.bootClasspath)
+project(":xposed-api-stubs") {
+    plugins.withId("java-library") {
+        dependencies.add("compileOnly", frameworkStubClasspath)
+    }
 }
 
 dependencies {
@@ -148,7 +111,7 @@ dependencies {
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.compose.foundation)
     implementation(libs.androidx.compose.material3)
-    implementation(libs.androidx.compose.icons.extended)
+    implementation(libs.androidx.compose.icons.core)
     implementation(libs.miuix.ui)
     implementation(libs.miuix.navigation3.ui)
     implementation(libs.miuix.preference)
@@ -156,13 +119,9 @@ dependencies {
     implementation(libs.miuix.blur)
     implementation(libs.navigation3.runtime)
     implementation(libs.appiconloader)
-    compileOnly("com.aliucord:Aliuhook:1.1.4")
-    compileOnly(libs.xposed.api)
-    zygiskHookRuntime("com.aliucord:Aliuhook:1.1.4") {
-        isTransitive = false
-    }
+    compileOnly("io.github.libxposed:api:102.0.0")
+    compileOnly(project(":xposed-api-stubs"))
     testImplementation(libs.junit)
-    testImplementation(libs.xposed.api)
     androidTestImplementation(libs.androidx.espresso.core)
     androidTestImplementation(libs.androidx.junit)
 }

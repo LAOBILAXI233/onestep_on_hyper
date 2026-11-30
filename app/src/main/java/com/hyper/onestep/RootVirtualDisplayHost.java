@@ -17,6 +17,7 @@ import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.content.res.Resources;
+import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Matrix;
 import android.graphics.Outline;
@@ -50,6 +51,7 @@ import android.view.Gravity;
 import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
+import android.view.PixelCopy;
 import android.view.Surface;
 import android.view.SurfaceControl;
 import android.view.SurfaceHolder;
@@ -79,6 +81,8 @@ import com.hyper.onestep.data.settings.OneStepSettings;
 import com.hyper.onestep.data.settings.OneStepSettingsStore;
 import com.hyper.onestep.data.apps.LauncherAppRepository;
 import com.hyper.onestep.feature.embedding.EmbeddedAppHost;
+import com.hyper.onestep.feature.embedding.ShelfTaskHost;
+import com.hyper.onestep.feature.embedding.WindowAnimationSurface;
 import com.hyper.onestep.feature.embedding.DeviceOrientationMapper;
 import com.hyper.onestep.feature.embedding.DismissedAppClosePolicy;
 import com.hyper.onestep.feature.embedding.EmbeddedStartEpochStore;
@@ -113,7 +117,6 @@ import com.hyper.onestep.ui.background.BlurredBackgroundView;
 import com.hyper.onestep.ui.widget.AspectRatioImageView;
 import com.hyper.onestep.ui.widget.AppShortcutView;
 import com.hyper.onestep.ui.widget.FixedViewportFrameLayout;
-import com.hyper.onestep.ui.widget.PagingHorizontalScrollView;
 import com.hyper.onestep.ui.window.OneStepWindowView;
 import com.hyper.onestep.ui.window.WindowLayoutCalculator;
 import com.hyper.onestep.ui.window.OneStepWindowView;
@@ -166,7 +169,7 @@ import static com.hyper.onestep.data.settings.OneStepSettings.sanitizeTopAppIcon
 import static com.hyper.onestep.data.settings.OneStepSettings.sanitizeTopAppStripSpacingScale;
 import static com.hyper.onestep.data.settings.OneStepSettings.sanitizeTopAppStripVerticalPaddingScale;
 
-public final class RootVirtualDisplayHost implements EmbeddedAppHost,
+public final class RootVirtualDisplayHost implements EmbeddedAppHost, WindowAnimationSurface, ShelfTaskHost,
         SurfaceHolder.Callback, View.OnTouchListener {
     interface Callbacks {
         LauncherApp[] windowApps();
@@ -317,6 +320,8 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
     private SurfaceControl windowAnimationSurface;
     private float hostedSurfaceAlpha = 1f;
     private volatile boolean shelfAnimationHidden;
+    /** 直建失败过一次后的会话级标记：root 可用时不再反复空试直建，直接走桥。 */
+    private volatile boolean directDisplayBroken;
     private volatile int shelfOperationGeneration;
     private volatile boolean shelveInFlight;
     private volatile int shelveInFlightTaskId = -1;
@@ -554,6 +559,7 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
                 restoreBounds);
     }
 
+    @Override
     public boolean ensureWindowAnimationLeash() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU
                 || !surfaceView.isAttachedToWindow()) {
@@ -604,6 +610,7 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
     }
 
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    @Override
     public void prepareWindowSurfaceAnimation(SurfaceControl.Transaction transaction, int layer) {
         transaction.setPosition(windowAnimationLeash, 0f, 0f)
                 .setScale(windowAnimationLeash, 1f, 1f)
@@ -614,6 +621,7 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
     }
 
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    @Override
     public void applyWindowSurfaceAnimation(SurfaceControl.Transaction transaction,
                                      float translationX, float translationY,
                                      float scaleX, float scaleY) {
@@ -622,6 +630,7 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
     }
 
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    @Override
     public void resetWindowSurfaceAnimation(SurfaceControl.Transaction transaction) {
         if (windowAnimationLeash == null || !windowAnimationLeash.isValid()) {
             return;
@@ -661,12 +670,40 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
         return shelfAnimationHidden ? 0f : hostedSurfaceAlpha;
     }
 
+    @Override
+    public void captureShelfPreview(Handler handler, java.util.function.Consumer<Bitmap> completion) {
+        int width = surfaceView.getWidth();
+        int height = surfaceView.getHeight();
+        if (width <= 0 || height <= 0 || !surfaceView.isAttachedToWindow()) {
+            handler.post(() -> completion.accept(null));
+            return;
+        }
+        float scale = Math.min(1f, 1024f / Math.max(width, height));
+        Bitmap image = Bitmap.createBitmap(Math.max(1, Math.round(width * scale)),
+                Math.max(1, Math.round(height * scale)), Bitmap.Config.ARGB_8888);
+        try {
+            PixelCopy.request(surfaceView, image, result -> {
+                if (result == PixelCopy.SUCCESS) {
+                    completion.accept(image);
+                } else {
+                    image.recycle();
+                    completion.accept(null);
+                }
+            }, handler);
+        } catch (RuntimeException e) {
+            image.recycle();
+            handler.post(() -> completion.accept(null));
+        }
+    }
+
+    @Override
     public void setShelfAnimationHidden(boolean hidden) {
         shelfAnimationHidden = hidden;
         applyHostedSurfaceAlpha(hostedSurfaceAlpha, false);
     }
 
-    boolean isShelvingTask(int taskId) {
+    @Override
+    public boolean isShelvingTask(int taskId) {
         return taskId > 0 && shelveInFlight && taskId == shelveInFlightTaskId;
     }
 
@@ -2839,6 +2876,7 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
         }
     }
 
+    @Override
     public void shelveApp(LauncherApp app, java.util.function.Consumer<Integer> callback) {
         if (app == null || callback == null) {
             if (callback != null) {
@@ -2949,6 +2987,7 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
         }
     }
 
+    @Override
     public void restoreShelvedTask(LauncherApp app, int taskId,
                                    java.util.function.Consumer<Boolean> callback) {
         if (callback == null) {
@@ -4172,42 +4211,10 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
         boolean homeSupportRequested = false;
         String homeSupportFailure = "";
         String failures = "";
-        if (rootAvailable) {
-            final Surface creationSurface = holder.getSurface();
-            if (!startRootInputBridgeIfNeeded(false, true)) {
-                unavailableReason = "root 虚拟显示桥未就绪";
-                Log.e(TAG, unavailableReason + " for slot " + slot);
-                return;
-            }
-            RootVirtualDisplayBridgeClient.CreateResult result =
-                    rootVirtualDisplayBridgeClient.create(
-                            getRootInputBridgeToken(), slot, displayName,
-                            spec.width, spec.height, spec.densityDpi,
-                            creationSurface, flagCandidates);
-            if (result.isStaleSystemServiceFailure()) {
-                Log.w(TAG, "Restart stale root display bridge before retrying slot " + slot);
-                rootVirtualDisplayBridgeClient.close();
-                if (startRootInputBridgeIfNeeded(true, true)) {
-                    result = rootVirtualDisplayBridgeClient.create(
-                            getRootInputBridgeToken(), slot, displayName,
-                            spec.width, spec.height, spec.densityDpi,
-                            creationSurface, flagCandidates);
-                }
-            }
-            if (result.isSuccess()) {
-                rootManagedVirtualDisplay = true;
-                displayId = result.displayId;
-                selectedFlags = result.selectedFlags;
-                homeSupportRequested = result.homeSupportRequested;
-                homeSupportFailure = result.homeSupportFailure;
-                primaryHomeEnhancementActive =
-                        VirtualDisplayHomeSupport.shouldUseEnhancedHomeLaunch(
-                                true, result.homeSupportRequested,
-                                result.primaryHomeHookActive);
-            } else {
-                failures = result.failure;
-            }
-        } else {
+        // 直建优先（坚果式直调 framework；LSPosed 权限放行生效时 trusted flags 可成），
+        // 失败且 root 可用时回退桥路径——不依赖任何"LSPosed 是否激活"的检测结果。
+        boolean directDisplayAttempted = false;
+        if (!directDisplayBroken || !rootAvailable) {
             StringBuilder directFailures = new StringBuilder();
             for (int flags : flagCandidates) {
                 VirtualDisplay candidate = null;
@@ -4247,6 +4254,49 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
                 }
             }
             failures = directFailures.toString();
+            directDisplayAttempted = virtualDisplay != null;
+            if (!directDisplayAttempted && rootAvailable) {
+                // 权限放行未生效（LSPosed 未重启/未勾选作用域）时不再反复空试，本会话走桥。
+                directDisplayBroken = true;
+                Log.w(TAG, "Direct display creation failed for slot " + slot
+                        + "; falling back to root bridge: " + failures);
+            }
+        }
+        if (!directDisplayAttempted && rootAvailable) {
+            final Surface creationSurface = holder.getSurface();
+            if (!startRootInputBridgeIfNeeded(false, true)) {
+                unavailableReason = "root 虚拟显示桥未就绪";
+                Log.e(TAG, unavailableReason + " for slot " + slot);
+                return;
+            }
+            RootVirtualDisplayBridgeClient.CreateResult result =
+                    rootVirtualDisplayBridgeClient.create(
+                            getRootInputBridgeToken(), slot, displayName,
+                            spec.width, spec.height, spec.densityDpi,
+                            creationSurface, flagCandidates);
+            if (result.isStaleSystemServiceFailure()) {
+                Log.w(TAG, "Restart stale root display bridge before retrying slot " + slot);
+                rootVirtualDisplayBridgeClient.close();
+                if (startRootInputBridgeIfNeeded(true, true)) {
+                    result = rootVirtualDisplayBridgeClient.create(
+                            getRootInputBridgeToken(), slot, displayName,
+                            spec.width, spec.height, spec.densityDpi,
+                            creationSurface, flagCandidates);
+                }
+            }
+            if (result.isSuccess()) {
+                rootManagedVirtualDisplay = true;
+                displayId = result.displayId;
+                selectedFlags = result.selectedFlags;
+                homeSupportRequested = result.homeSupportRequested;
+                homeSupportFailure = result.homeSupportFailure;
+                primaryHomeEnhancementActive =
+                        VirtualDisplayHomeSupport.shouldUseEnhancedHomeLaunch(
+                                true, result.homeSupportRequested,
+                                result.primaryHomeHookActive);
+            } else {
+                failures = result.failure;
+            }
         }
         Display hostedDisplay = waitForHostedDisplay(displayId);
         if (!hasVirtualDisplay() || hostedDisplay == null) {

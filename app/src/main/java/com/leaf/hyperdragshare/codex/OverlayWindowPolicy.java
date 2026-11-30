@@ -20,9 +20,7 @@ final class OverlayWindowPolicy {
                 "portal");
     }
 
-    static OverlayWindowPolicy accessibility() {
-        return new OverlayWindowPolicy(
-                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-                "accessibility");
+    static OverlayWindowPolicy system() {
+        return new OverlayWindowPolicy(WindowManager.LayoutParams.TYPE_SYSTEM_DIALOG, "system");
     }
 }

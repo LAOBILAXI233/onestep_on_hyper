@@ -23,21 +23,6 @@ dependencyResolutionManagement {
             url = uri("https://maven.aliyun.com/repository/central")
         }
         mavenCentral()
-        maven {
-            name = "Aliucord"
-            url = uri("https://maven.aliucord.com/releases")
-            content {
-                includeGroup("com.aliucord")
-                includeGroup("com.aliucord.lsplant")
-            }
-        }
-        maven {
-            name = "XposedApi"
-            url = uri("https://api.xposed.info/")
-            content {
-                includeGroup("de.robv.android.xposed")
-            }
-        }
     }
 }
 

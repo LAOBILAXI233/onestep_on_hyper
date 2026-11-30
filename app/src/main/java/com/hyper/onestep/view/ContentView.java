@@ -14,6 +14,7 @@ import com.hyper.onestep.util.LOG;
 import com.hyper.onestep.util.Utils;
 import com.hyper.onestep.util.anim.Anim;
 import com.hyper.onestep.util.anim.Vector3f;
+import com.leaf.hyperdragshare.codex.DragShareSuppression;
 
 public class ContentView extends RelativeLayout {
     private static final LOG log = LOG.getInstance(ContentView.class);
@@ -33,6 +34,7 @@ public class ContentView extends RelativeLayout {
     private Context mContext;
     private ContentType mCurType = ContentType.NONE;
     private int mVisibilityGeneration;
+    private boolean mSuppressingDragShare;
     private Map<ContentType, ISubView> mMapTypeToView = new HashMap<ContentType, ISubView>();
     public ContentView(Context context, AttributeSet attrs) {
         this(context, attrs, 0);
@@ -136,20 +138,34 @@ public class ContentView extends RelativeLayout {
     public boolean onTouchEvent(MotionEvent event) {
         switch (event.getAction()) {
         case MotionEvent.ACTION_DOWN:
-            
-            
-            com.leaf.hyperdragshare.codex.DragShareSuppression.begin();
+            if (!mSuppressingDragShare) {
+                DragShareSuppression.begin();
+                mSuppressingDragShare = true;
+            }
             Utils.resumeSidebar(mContext);
             return true;
         case MotionEvent.ACTION_UP:
-        case MotionEvent.ACTION_CANCEL:
-            com.leaf.hyperdragshare.codex.DragShareSuppression.end();
+            endDragShareSuppression();
             Utils.resumeSidebar(mContext);
+            return true;
+        case MotionEvent.ACTION_CANCEL:
+            endDragShareSuppression();
             return true;
         default:
             break;
         }
         return super.onTouchEvent(event);
+    }
+
+    @Override protected void onDetachedFromWindow() {
+        endDragShareSuppression();
+        super.onDetachedFromWindow();
+    }
+
+    private void endDragShareSuppression() {
+        if (!mSuppressingDragShare) return;
+        mSuppressingDragShare = false;
+        DragShareSuppression.end();
     }
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {

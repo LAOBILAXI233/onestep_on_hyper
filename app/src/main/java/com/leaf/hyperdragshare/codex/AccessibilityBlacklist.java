@@ -13,13 +13,13 @@ import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Set;
 
-final class AccessibilityBlacklist {
+public final class AccessibilityBlacklist {
     private static final String REASON_LAUNCHER = "系统当前启动器";
     private static final String REASON_INPUT_METHOD = "当前输入法";
 
     private AccessibilityBlacklist() {}
 
-    static boolean isBlocked(
+    public static boolean isBlocked(
             Context context,
             DragShareSettings settings,
             String packageName) {

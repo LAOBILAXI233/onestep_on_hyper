@@ -132,6 +132,13 @@ final class ModernOverlayWindow {
         return !disposed && dialog.isShowing();
     }
 
+    void setVisible(boolean visible) {
+        View decor = decorView();
+        if (!disposed && decor != null) {
+            decor.setVisibility(visible ? View.VISIBLE : View.INVISIBLE);
+        }
+    }
+
     boolean isNativeBackdropBlurEnabled() {
         return nativeBackdropBlurEnabled;
     }

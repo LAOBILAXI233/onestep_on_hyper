@@ -96,9 +96,7 @@ import com.hyper.onestep.ui.topbar.TopComponentPagerAdapter;
 import com.hyper.onestep.ui.format.DurationFormatter;
 import com.hyper.onestep.ui.background.BlurredBackgroundView;
 import com.hyper.onestep.ui.widget.AppShortcutView;
-import com.hyper.onestep.ui.widget.FixedViewportFrameLayout;
 import com.hyper.onestep.view.ContentView;
-import com.hyper.onestep.ui.widget.PagingHorizontalScrollView;
 import com.hyper.onestep.ui.media.MediaPlaybackPanel;
 import com.hyper.onestep.ui.window.WindowLayoutCalculator;
 import com.hyper.onestep.ui.window.OneStepWindowView;
@@ -184,8 +182,8 @@ public final class TopPanelController implements AutoCloseable {
     }
 
     private static final String TAG = "VanStep";
-    private static final int TOP_MEDIA_PLAYER_WIDTH_DP = 360;
-    private static final int TOP_MEDIA_PLAYER_HEIGHT_DP = 76;
+    public static final int COMPONENT_BASE_HEIGHT_DP = 76;
+    private static final int COMPONENT_MIN_DESIGN_WIDTH_DP = 300;
     private static final int TOP_COMPONENT_BACKGROUND_COLOR = 0xc0000000;
     private static final long TOP_COMPONENT_REGIONS_ID = 0L;
     private static final long TOP_COMPONENT_MEDIA_ID = 1L;
@@ -405,7 +403,7 @@ public final class TopPanelController implements AutoCloseable {
 
         float aspectRatio = getPipAspectRatio();
         int slotHeight = callbacks.pipRestoreBounds().height() > 0
-                ? callbacks.pipRestoreBounds().height() : dp(TOP_MEDIA_PLAYER_HEIGHT_DP);
+                ? callbacks.pipRestoreBounds().height() : dp(COMPONENT_BASE_HEIGHT_DP);
         int maxWidth = Math.max(dp(48),
                 activity.getResources().getDisplayMetrics().widthPixels - dp(32));
         int slotWidth = callbacks.pipRestoreBounds().width() > 0
@@ -436,21 +434,12 @@ public final class TopPanelController implements AutoCloseable {
     }
 
     private View createTopComponentPage(View card) {
-        FrameLayout page = new FrameLayout(activity);
+        TopComponentFrame page = new TopComponentFrame(activity,
+                dp(COMPONENT_MIN_DESIGN_WIDTH_DP), dp(COMPONENT_BASE_HEIGHT_DP));
+        page.setPadding(dp(16), 0, dp(16), 0);
         card.setVisibility(View.VISIBLE);
-        FixedViewportFrameLayout viewport = new FixedViewportFrameLayout(activity);
-        viewport.setViewportSize(Math.max(1,
-                activity.getResources().getDisplayMetrics().widthPixels - dp(32)),
-                dp(TOP_MEDIA_PLAYER_HEIGHT_DP));
-        viewport.getViewport().addView(card, matchFrame());
-        viewport.addOnLayoutChangeListener((view, left, top, right, bottom,
-                oldLeft, oldTop, oldRight, oldBottom) ->
-                viewport.setViewportSize(right - left, dp(TOP_MEDIA_PLAYER_HEIGHT_DP)));
-        FrameLayout.LayoutParams cardParams = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
-        cardParams.leftMargin = dp(16);
-        cardParams.rightMargin = dp(16);
-        page.addView(viewport, cardParams);
+        page.addView(card, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         return page;
     }
 

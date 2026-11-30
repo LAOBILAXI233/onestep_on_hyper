@@ -10,8 +10,6 @@
     <dimen name="topbar_photo_icon_content_paddingTop">14dp</dimen>
     <dimen name="topbar_file_icon_content_paddingTop">10dp</dimen>
 
-    <dimen name="drag_scroll_view_top_area">96dp</dimen>
-    <dimen name="drag_scroll_view_bottom_area">192dp</dimen>
     <!-- drag view values -->
     <dimen name="dragViewScale">12dp</dimen>
     <dimen name="clip_radius">6dp</dimen>

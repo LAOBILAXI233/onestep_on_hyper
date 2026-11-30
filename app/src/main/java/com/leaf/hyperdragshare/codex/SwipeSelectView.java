@@ -24,6 +24,7 @@ public class SwipeSelectView extends LinearLayout {
     private boolean mIsSelected;
     private BoomChipPage mBoomPage;
     private boolean mDragStarted;
+    private int mDragPointerId = -1;
     private boolean mDeferInitialSelectionVisual;
     private boolean mVisualSelectionApplied;
     private int mAutoScrollTopInset;
@@ -42,10 +43,10 @@ public class SwipeSelectView extends LinearLayout {
             if (mDragStarted || mBoomPage == null || TextUtils.isEmpty(mDragText)) {
                 return;
             }
-            mDragStarted = true;
-            android.app.Activity activity = mBoomPage.mActivity;
-            DragShareAccessibilityService.startPanelTextDrag(
+            mDragStarted = SystemHyperDragService.startPanelTextDrag(
                     mDragText, mDownRawX, mDownRawY, DragShareSuppression::end);
+            if (!mDragStarted) return;
+            android.app.Activity activity = mBoomPage.mActivity;
             if (activity instanceof TextSegmentationActivity) {
                 ((TextSegmentationActivity) activity).requestAnimatedDismissFromLegacy();
             } else if (activity != null && !activity.isFinishing()) {
@@ -82,17 +83,27 @@ public class SwipeSelectView extends LinearLayout {
 
     @Override
     public boolean onTouchEvent(MotionEvent ev) {
-        final float x = ev.getX();
-        final float y = ev.getY();
-        switch (ev.getAction()) {
+        int action = ev.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) mDragPointerId = ev.getPointerId(0);
+        if (mDragPointerId == -1) return super.onTouchEvent(ev);
+        int pointer = ev.findPointerIndex(mDragPointerId);
+        if (pointer < 0) action = MotionEvent.ACTION_CANCEL;
+        if (action == MotionEvent.ACTION_POINTER_DOWN) return mSelStart != -1;
+        if (action == MotionEvent.ACTION_POINTER_UP) {
+            if (ev.getActionIndex() != pointer) return mSelStart != -1;
+            action = (ev.getFlags() & MotionEvent.FLAG_CANCELED) != 0
+                    ? MotionEvent.ACTION_CANCEL : MotionEvent.ACTION_UP;
+        }
+        switch (action) {
             case MotionEvent.ACTION_DOWN:
-                
+                mDragStarted = false;
+                mDragText = null;
                 DragShareSuppression.begin();
-                mDownRawX = ev.getRawX();
-                mDownRawY = ev.getRawY();
+                mDownRawX = ev.getRawX(pointer);
+                mDownRawY = ev.getRawY(pointer);
                 mDeferInitialSelectionVisual = isAtScrollEdge();
                 mVisualSelectionApplied = false;
-                BoomChip touchedChip = findChip(x, y, false);
+                BoomChip touchedChip = findChip(ev.getX(pointer), ev.getY(pointer), false);
                 mDownChip = touchedChip;
                 if (touchedChip != null) {
                     initSelection(touchedChip.index);
@@ -105,8 +116,8 @@ public class SwipeSelectView extends LinearLayout {
                 break;
             case MotionEvent.ACTION_MOVE:
                 if (mLastTouchIndex != -1) {
-                    scrollIfNeeded((int) ev.getRawY());
-                    touchedChip = findChip(x, y, mSelEnd > mSelStart);
+                    scrollIfNeeded((int) ev.getRawY(pointer));
+                    touchedChip = findChip(ev.getX(pointer), ev.getY(pointer), mSelEnd > mSelStart);
                     if (touchedChip != null && touchedChip.index != mLastTouchIndex) {
                         mVisualSelectionApplied = true;
                         requestDisallowInterceptTouchEvent(true);
@@ -121,6 +132,7 @@ public class SwipeSelectView extends LinearLayout {
                 }
                 break;
             case MotionEvent.ACTION_UP:
+                mDragPointerId = -1;
                 removeCallbacks(mStartDrag);
                 requestDisallowInterceptTouchEvent(false);
                 if (!mDragStarted) {
@@ -153,6 +165,7 @@ public class SwipeSelectView extends LinearLayout {
                 mVisualSelectionApplied = false;
                 break;
             case MotionEvent.ACTION_CANCEL:
+                mDragPointerId = -1;
                 removeCallbacks(mStartDrag);
                 requestDisallowInterceptTouchEvent(false);
                 if (!mDragStarted) {

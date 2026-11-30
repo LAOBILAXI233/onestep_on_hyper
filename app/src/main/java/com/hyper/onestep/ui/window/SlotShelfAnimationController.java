@@ -18,8 +18,6 @@ import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
 import android.view.Gravity;
-import android.view.PixelCopy;
-import android.view.SurfaceView;
 import android.view.View;
 import android.view.WindowManager;
 import android.view.animation.LinearInterpolator;
@@ -28,6 +26,7 @@ import androidx.dynamicanimation.animation.FloatValueHolder;
 import androidx.dynamicanimation.animation.SpringAnimation;
 import androidx.dynamicanimation.animation.SpringForce;
 
+import com.hyper.onestep.feature.embedding.ShelfTaskHost;
 import com.hyper.onestep.model.LauncherApp;
 import com.hyper.onestep.ui.gesture.SideSlotGesturePolicy;
 
@@ -42,7 +41,7 @@ public final class SlotShelfAnimationController {
     public interface Callbacks {
         LauncherApp app(int slot);
         OneStepWindowView window(int slot);
-        View surface(int slot);
+        ShelfTaskHost host(int slot);
         Rect iconBounds(LauncherApp app);
         Rect shelfBounds();
         void setHidden(int slot, boolean hidden);
@@ -95,34 +94,27 @@ public final class SlotShelfAnimationController {
 
     public void prepare(int slot) {
         LauncherApp app = callbacks.app(slot);
-        View source = callbacks.surface(slot);
-        if (released || app == null || !(source instanceof SurfaceView)
-                || source.getWidth() <= 0 || source.getHeight() <= 0) {
+        ShelfTaskHost host = callbacks.host(slot);
+        if (released || app == null || host == null) {
             return;
         }
         discardCapture(slot);
         Capture capture = new Capture(app);
         captures.put(slot, capture);
-        float scale = Math.min(1f, 1024f / Math.max(source.getWidth(), source.getHeight()));
-        Bitmap image = Bitmap.createBitmap(Math.max(1, Math.round(source.getWidth() * scale)),
-                Math.max(1, Math.round(source.getHeight() * scale)), Bitmap.Config.ARGB_8888);
-        try {
-            PixelCopy.request((SurfaceView) source, image, result -> {
-                capture.ready = true;
-                if (capture.discarded || result != PixelCopy.SUCCESS) {
+        host.captureShelfPreview(handler, image -> {
+            if (capture.discarded) {
+                if (image != null) {
                     image.recycle();
-                } else {
-                    capture.image = image;
                 }
-                Session session = sessions.get(slot);
-                if (session != null && session.capture == capture) {
-                    session.reveal();
-                }
-            }, handler);
-        } catch (RuntimeException e) {
-            image.recycle();
+                return;
+            }
             capture.ready = true;
-        }
+            capture.image = image;
+            Session session = sessions.get(slot);
+            if (session != null && session.capture == capture) {
+                session.reveal();
+            }
+        });
     }
 
     public boolean begin(int slot) {

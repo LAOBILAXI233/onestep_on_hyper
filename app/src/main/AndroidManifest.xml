@@ -7,6 +7,10 @@
 
 
     <uses-permission android:name="android.permission.REORDER_TASKS" />
+    <uses-permission android:name="com.hyper.onestep.permission.REQUEST_WORKSPACE_COMMANDS" />
+    <permission
+        android:name="com.hyper.onestep.permission.REQUEST_WORKSPACE_COMMANDS"
+        android:protectionLevel="signature" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <!-- 使用频率排序的数据源：系统聚合使用统计（appops GET_USAGE_STATS 需配合声明）。 -->
     <uses-permission
@@ -34,6 +38,8 @@
     <uses-permission android:name="android.permission.SET_WALLPAPER" />
     <uses-permission android:name="com.autonavi.minimap.permission.NAVIGATION_SERVICE" />
     <queries>
+        <package android:name="com.android.systemui" />
+        <package android:name="com.miui.home" />
         <package android:name="com.autonavi.minimap" />
         <package android:name="me.weishu.kernelsu" />
         <package android:name="com.rifsxd.ksunext" />
@@ -76,37 +82,20 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.VanStep">
 
-        <meta-data
-            android:name="xposedmodule"
-            android:value="true" />
-        <meta-data
-            android:name="xposeddescription"
-            android:value="Van Step 系统框架显示增强后端" />
-        <meta-data
-            android:name="xposedminversion"
-            android:value="93" />
-        <meta-data
-            android:name="xposedscope"
-            android:resource="@array/xposed_scope" />
 
         <activity
             android:name=".MainActivity"
-            android:directBootAware="true"
-            android:exported="true"
+            android:enableOnBackInvokedCallback="true"
+            android:exported="false"
             android:launchMode="singleTask"
             android:alwaysRetainTaskState="true"
             android:canDisplayOnRemoteDevices="false"
-            android:taskAffinity=""
+            android:taskAffinity="com.hyper.onestep.workspace"
+            android:theme="@style/Theme.VanStep.Workspace"
             android:excludeFromRecents="true"
             android:resizeableActivity="true"
             android:screenOrientation="nosensor"
-            android:configChanges="density|fontScale|keyboard|keyboardHidden|layoutDirection|locale|mcc|mnc|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.HOME" />
-                <category android:name="android.intent.category.DEFAULT" />
-            </intent-filter>
-        </activity>
+            android:configChanges="density|fontScale|keyboard|keyboardHidden|layoutDirection|locale|mcc|mnc|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode" />
 
         <activity
             android:name=".HomeRedirectActivity"
@@ -121,7 +110,21 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/vanstep_shortcuts" />
         </activity>
+
+        <activity
+            android:name=".ui.settings.VanStepDiagnosticsActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:label="@string/shortcut_diagnostics" />
+
+        <activity
+            android:name=".ui.settings.VanStepActivationSettingsActivity"
+            android:exported="false"
+            android:excludeFromRecents="true" />
 
         <activity
             android:name=".DisplayAccessActivity"
@@ -142,6 +145,11 @@
         </service>
 
         <provider
+            android:name=".feature.embedding.WorkspaceHostedTaskProvider"
+            android:authorities="${applicationId}.workspace.tasks"
+            android:exported="true" />
+
+        <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.drag-files"
             android:exported="false"
@@ -156,7 +164,12 @@
             android:exported="true"
             android:stopWithTask="false" />
 
-        <!-- HyperDragShare (ported): portal text/image capture runtime.
+        <service
+            android:name="com.leaf.hyperdragshare.codex.SystemHyperDragService"
+            android:exported="true"
+            android:permission="android.permission.MANAGE_USERS" />
+
+        <!-- HyperDragShare text segmentation overlay.
              Default affinity + no MULTIPLE_TASK: the overlay joins the OneStep task so
              finish() returns to the workspace instead of the system's excluded-task
              fallback, which dumps the user on the launcher. -->
@@ -165,19 +178,6 @@
             android:exported="true"
             android:launchMode="singleTop"
             android:theme="@style/Theme.DragShare.BigBangOverlay" />
-
-        <service
-            android:name="com.leaf.hyperdragshare.codex.DragShareAccessibilityService"
-            android:exported="true"
-            android:label="@string/accessibility_service_label"
-            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
-            <intent-filter>
-                <action android:name="android.accessibilityservice.AccessibilityService" />
-            </intent-filter>
-            <meta-data
-                android:name="android.accessibilityservice"
-                android:resource="@xml/drag_share_accessibility_service" />
-        </service>
 
         <!-- Image staging for the portal process; URIs use unguessable UUID tokens. -->
         <provider

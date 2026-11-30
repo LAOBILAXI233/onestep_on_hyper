@@ -22,6 +22,10 @@ public final class SideSlotGesturePolicy {
     }
 
     public Direction move(float dx, float dy, float slop, boolean vertical, int outward) {
+        return moveForDismiss(dx, dy, slop, vertical, vertical ? 1 : outward);
+    }
+
+    public Direction moveForDismiss(float dx, float dy, float slop, boolean vertical, int outward) {
         if (direction != Direction.PENDING) {
             return direction;
         }
@@ -30,11 +34,11 @@ public final class SideSlotGesturePolicy {
         if (Math.max(x, y) < slop) {
             return direction;
         }
-        if (-dy >= slop && y > x * 1.35f) {
-            direction = Direction.SHELVE;
-        } else if (vertical ? dy >= slop && y > x * 1.35f
+        if (vertical ? dy * outward >= slop && y > x * 1.35f
                 : dx * outward >= slop && x > y * 1.35f) {
             direction = Direction.DISMISS;
+        } else if (-dy >= slop && y > x * 1.35f) {
+            direction = Direction.SHELVE;
         } else if (Math.max(x, y) >= slop * 3f) {
             direction = Direction.CANCELLED;
         }

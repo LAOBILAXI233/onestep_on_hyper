@@ -7,6 +7,8 @@ build/
 captures/
 outputs/
 *.apk.idsig
+*.apk
+*.class
 .zcode/
 # ===== 本地环境（机器相关，绝不入库） =====
 local.properties
@@ -54,19 +56,10 @@ devlog*.txt
 *-debug-*.zip
 /oneapp/
 
-# ===== NDK 构建产物（zygisk） =====
-/zygisk/.objs/
-/zygisk/libs/
-/zygisk/obj/
-
 # ===== Kotlin / 性能分析产物 =====
 .kotlin/
 *.hprof
 hs_err_pid*.log
-
-# ===== smalis 反编译工程的原始 APK 与工具输出 =====
-/smartisan-launcher-maintained/com.smartisanos.home_27.apk
-/smartisan-launcher-maintained/build/
 
 # ===== 打包脚本生成的发行包暂存目录（产物进 dist/，不入库） =====
 /ksu/

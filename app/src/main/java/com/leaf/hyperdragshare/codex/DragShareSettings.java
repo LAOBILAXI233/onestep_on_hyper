@@ -86,6 +86,7 @@ public final class DragShareSettings {
     public static final int MAX_MODERN_GLASS_OPACITY_PERCENT = 90;
 
     public static final boolean DEFAULT_MASTER_ENABLED = true;
+    private static final boolean DEFAULT_RESIDENT_ENABLED = true;
     public static final boolean DEFAULT_BLOCK_BACKGROUND_SCROLL = false;
     public static final boolean DEFAULT_TEXT_SHARING_ENABLED = true;
     public static final boolean DEFAULT_IMAGE_SHARING_ENABLED = true;
@@ -116,6 +117,7 @@ public final class DragShareSettings {
 
     private static final String PREFS_NAME = "drag_share_settings";
     private static final String KEY_MASTER_ENABLED = "master_enabled";
+    private static final String KEY_RESIDENT_ENABLED = "resident_enabled";
     private static final String KEY_COLOR_MODE = "color_mode";
     private static final String KEY_CONTENT_CAPTURE_MODE = "content_capture_mode";
     private static final String KEY_UI_STYLE = "ui_style";
@@ -150,6 +152,7 @@ public final class DragShareSettings {
 
     public final int colorMode;
     public final boolean masterEnabled;
+    public final boolean residentEnabled;
     public final int contentCaptureMode;
     public final int uiStyle;
     public final int edgeTriggerDp;
@@ -673,7 +676,46 @@ public final class DragShareSettings {
             int logLevel,
             int logDestination,
             boolean masterEnabled) {
+        this(colorMode, uiStyle, edgeTriggerDp, scrollSpeedDpPerSecond, blockBackgroundScroll,
+                textSharingEnabled, imageSharingEnabled, simpleMenuPosition, simpleMenuOpacityPercent,
+                simpleMenuCornerRadiusDp, simpleMenuEdgeDistanceDp, iconOpacityPercent,
+                closeMenuWhenPointerLeaves, hiddenTargetKeys, targetOrder, contentCaptureMode,
+                accessibilityLandscapeRecognitionEnabled, accessibilityBlacklistedPackages,
+                accessibilityLongPressTimeoutMillis, accessibilityRecognitionSensitivityPercent,
+                preloadTextSegmenter, modernBlurRadiusDp, modernGlassOpacityPercent,
+                logLevel, logDestination, masterEnabled, DEFAULT_RESIDENT_ENABLED);
+    }
+
+    public DragShareSettings(
+            int colorMode,
+            int uiStyle,
+            int edgeTriggerDp,
+            int scrollSpeedDpPerSecond,
+            boolean blockBackgroundScroll,
+            boolean textSharingEnabled,
+            boolean imageSharingEnabled,
+            int simpleMenuPosition,
+            int simpleMenuOpacityPercent,
+            int simpleMenuCornerRadiusDp,
+            int simpleMenuEdgeDistanceDp,
+            int iconOpacityPercent,
+            boolean closeMenuWhenPointerLeaves,
+            Set<String> hiddenTargetKeys,
+            List<String> targetOrder,
+            int contentCaptureMode,
+            boolean accessibilityLandscapeRecognitionEnabled,
+            Set<String> accessibilityBlacklistedPackages,
+            int accessibilityLongPressTimeoutMillis,
+            int accessibilityRecognitionSensitivityPercent,
+            boolean preloadTextSegmenter,
+            int modernBlurRadiusDp,
+            int modernGlassOpacityPercent,
+            int logLevel,
+            int logDestination,
+            boolean masterEnabled,
+            boolean residentEnabled) {
         this.masterEnabled = masterEnabled;
+        this.residentEnabled = residentEnabled;
         this.colorMode = colorMode == COLOR_DARK ? COLOR_DARK : COLOR_LIGHT;
         this.contentCaptureMode = normalizeContentCaptureMode(contentCaptureMode);
         this.uiStyle = uiStyle == STYLE_SIMPLE
@@ -827,7 +869,8 @@ public final class DragShareSettings {
                         DEFAULT_MODERN_GLASS_OPACITY_PERCENT),
                 preferences.getInt(KEY_LOG_LEVEL, DEFAULT_LOG_LEVEL),
                 preferences.getInt(KEY_LOG_DESTINATION, DEFAULT_LOG_DESTINATION),
-                readMasterEnabled(preferences));
+                readMasterEnabled(preferences),
+                preferences.getBoolean(KEY_RESIDENT_ENABLED, DEFAULT_RESIDENT_ENABLED));
     }
 
     
@@ -883,7 +926,8 @@ public final class DragShareSettings {
                 modernGlassOpacityPercent,
                 logLevel,
                 logDestination,
-                enabled);
+                enabled,
+                residentEnabled);
     }
 
     public void saveLocal(Context context) {
@@ -893,6 +937,7 @@ public final class DragShareSettings {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .edit()
                 .putBoolean(KEY_MASTER_ENABLED, masterEnabled)
+                .putBoolean(KEY_RESIDENT_ENABLED, residentEnabled)
                 .putInt(KEY_COLOR_MODE, colorMode)
                 .putInt(KEY_CONTENT_CAPTURE_MODE, contentCaptureMode)
                 .putInt(KEY_UI_STYLE, uiStyle)
@@ -956,6 +1001,7 @@ public final class DragShareSettings {
     Bundle toBundle() {
         Bundle result = new Bundle();
         result.putBoolean(KEY_MASTER_ENABLED, masterEnabled);
+        result.putBoolean(KEY_RESIDENT_ENABLED, residentEnabled);
         result.putInt(KEY_COLOR_MODE, colorMode);
         result.putInt(KEY_CONTENT_CAPTURE_MODE, contentCaptureMode);
         result.putInt(KEY_UI_STYLE, uiStyle);
@@ -999,7 +1045,7 @@ public final class DragShareSettings {
         return result;
     }
 
-    static DragShareSettings fromBundle(Bundle bundle) {
+    public static DragShareSettings fromBundle(Bundle bundle) {
         if (bundle == null) {
             return defaults();
         }
@@ -1075,7 +1121,8 @@ public final class DragShareSettings {
                         DEFAULT_MODERN_GLASS_OPACITY_PERCENT),
                 bundle.getInt(KEY_LOG_LEVEL, DEFAULT_LOG_LEVEL),
                 bundle.getInt(KEY_LOG_DESTINATION, DEFAULT_LOG_DESTINATION),
-                bundle.getBoolean(KEY_MASTER_ENABLED, DEFAULT_MASTER_ENABLED));
+                bundle.getBoolean(KEY_MASTER_ENABLED, DEFAULT_MASTER_ENABLED),
+                bundle.getBoolean(KEY_RESIDENT_ENABLED, DEFAULT_RESIDENT_ENABLED));
     }
 
     public boolean isSharingEnabled(boolean image) {

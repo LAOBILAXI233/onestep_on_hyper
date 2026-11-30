@@ -23,11 +23,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.DocumentScanner
 import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.Language
-import androidx.compose.material.icons.outlined.MoreHoriz
-import androidx.compose.material.icons.outlined.SelectAll
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -41,14 +37,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
+import com.hyper.onestep.R
 
 class TextSegmentationActivity : ComponentActivity() {
     private var boomChipPage: BoomChipPage? = null
@@ -390,7 +389,7 @@ private fun BigBangOverlayContent(
                                 contentDescription = stringResource(com.hyper.onestep.R.string.bigbang_action_edit),
                             )
                             OverlayIconAction(
-                                imageVector = Icons.Outlined.SelectAll,
+                                imageVector = ImageVector.vectorResource(R.drawable.ic_van_select_all),
                                 tint = if (dark) Color(0xFFF2F5F8) else Color(0xFF6C6760),
                                 onClick = onSelectAll,
                                 contentDescription = stringResource(com.hyper.onestep.R.string.bigbang_action_select_all),
@@ -412,7 +411,7 @@ private fun BigBangOverlayContent(
                                 contentDescription = stringResource(com.hyper.onestep.R.string.bigbang_action_share_all),
                             )
                             OverlayIconAction(
-                                imageVector = Icons.Outlined.MoreHoriz,
+                                imageVector = ImageVector.vectorResource(R.drawable.ic_van_more_horiz),
                                 tint = if (dark) Color(0xFFD7DEE7) else Color(0xFF6F6962),
                                 onClick = onMore,
                                 contentDescription = stringResource(com.hyper.onestep.R.string.bigbang_action_more),
@@ -428,7 +427,7 @@ private fun BigBangOverlayContent(
                         rightInset = panelMetrics.rightSystemInset,
                         leading = {
                             OverlayIconAction(
-                                imageVector = Icons.Outlined.DocumentScanner,
+                                imageVector = ImageVector.vectorResource(R.drawable.ic_van_document_scanner),
                                 tint = if (dark) Color(0x66F2F5F8) else Color(0x668D8983),
                                 enabled = false,
                                 onClick = {},
@@ -445,7 +444,7 @@ private fun BigBangOverlayContent(
                         },
                         trailing = {
                             OverlayIconAction(
-                                imageVector = Icons.Outlined.Language,
+                                imageVector = ImageVector.vectorResource(R.drawable.ic_van_language),
                                 tint = if (dark) Color(0x66F2F5F8) else Color(0x668D8983),
                                 enabled = false,
                                 onClick = {},

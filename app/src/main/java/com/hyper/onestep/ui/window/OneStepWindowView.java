@@ -4,13 +4,13 @@ import android.content.ClipData;
 import android.content.Context;
 import android.graphics.Color;
 import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
 import android.view.DragEvent;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewParent;
-import android.view.SurfaceView;
 import android.view.VelocityTracker;
 import android.view.ViewConfiguration;
 import android.widget.FrameLayout;
@@ -21,19 +21,16 @@ import com.hyper.onestep.R;
 import com.hyper.onestep.lsp.MultiTaskController;
 import com.hyper.onestep.model.LauncherApp;
 import com.hyper.onestep.ui.gesture.SideSlotGesturePolicy;
-import com.hyper.onestep.ui.widget.FixedViewportFrameLayout;
 import com.leaf.hyperdragshare.codex.DragShareSuppression;
 
 public final class OneStepWindowView extends FrameLayout {
     private static final String SHELF_TRACE = "[SHELFDBG] ";
     public interface Callbacks {
-        View createDesktopHome();
 
-        void configureDesktopHomeViewport(OneStepWindowView windowView);
 
-        void drawSharedBackground(android.graphics.Canvas canvas, View target);
+        boolean isDismissSwipeVertical();
 
-        boolean isVerticalWindowLayout();
+        boolean isSlotTransitionRunning();
 
         int getSideDismissDirection();
 
@@ -48,6 +45,8 @@ public final class OneStepWindowView extends FrameLayout {
         void settleSideWindowBack(OneStepWindowView windowView);
 
         boolean shouldRetainEmbeddedSurface(int slot);
+
+        boolean isEmbeddedContentReady(int slot);
 
         boolean beginSideShelve(int slot);
 
@@ -77,20 +76,20 @@ public final class OneStepWindowView extends FrameLayout {
     private float sideTouchDownX;
     private float sideTouchDownY;
     private boolean sideTouchMoved;
+    private boolean touchStartedDuringTransition;
     private final SideSlotGesturePolicy sideGesture = new SideSlotGesturePolicy();
     private VelocityTracker sideVelocity;
     private boolean shelfAnimationActive;
     private final FrameLayout embeddedContainer;
-    private final WindowPlaceholderView placeholder;
+    private final FrameLayout placeholder;
+    private final Drawable divider;
+    private final int dividerWidth;
     private View internalOverlay;
     private boolean requestedLiveAppVisible;
-    private View desktopHome;
-    private boolean desktopHomeShown;
     private LauncherApp boundApp;
     private final ImageView emptyMark;
 
-    public OneStepWindowView(Context context, boolean mainWindow, Drawable placeholderBorder,
-                             Callbacks callbacks) {
+    public OneStepWindowView(Context context, boolean mainWindow, Callbacks callbacks) {
         super(context);
         this.mainWindow = mainWindow;
         this.callbacks = callbacks;
@@ -100,22 +99,20 @@ public final class OneStepWindowView extends FrameLayout {
         setBackgroundColor(Color.TRANSPARENT);
 
         embeddedContainer = new FrameLayout(context);
-        embeddedContainer.setBackgroundColor(Color.BLACK);
         embeddedContainer.setClipChildren(true);
         embeddedContainer.setClipToPadding(true);
         embeddedContainer.setVisibility(GONE);
         addView(embeddedContainer, matchFrame());
 
-        placeholder = new WindowPlaceholderView(
-                context, placeholderBorder, callbacks::drawSharedBackground);
+        dividerWidth = Math.max(1, dp(0.5f));
+        GradientDrawable outline = new GradientDrawable();
+        outline.setColor(Color.TRANSPARENT);
+        outline.setStroke(dividerWidth, 0x40ffffff);
+        divider = outline;
+
+        placeholder = new FrameLayout(context);
         placeholder.setPadding(dp(1), dp(1), dp(1), dp(1));
         addView(placeholder, matchFrame());
-
-        desktopHome = mainWindow ? callbacks.createDesktopHome() : null;
-        desktopHomeShown = desktopHome != null;
-        if (desktopHome != null) {
-            placeholder.addView(desktopHome, matchFrame());
-        }
 
         emptyMark = createEmptyWindowMark(context);
         placeholder.addView(emptyMark,
@@ -127,6 +124,16 @@ public final class OneStepWindowView extends FrameLayout {
     public boolean dispatchTouchEvent(MotionEvent event) {
         
         
+        int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
+            touchStartedDuringTransition = callbacks.isSlotTransitionRunning();
+        }
+        if (touchStartedDuringTransition) {
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                touchStartedDuringTransition = false;
+            }
+            return true;
+        }
         if (!mainWindow && slot >= 0) {
             return handleSideWindowTouch(event);
         }
@@ -238,6 +245,10 @@ public final class OneStepWindowView extends FrameLayout {
 
     public void setLiveAppVisible(boolean visible) {
         requestedLiveAppVisible = visible;
+        refreshEmbeddedContentVisibility();
+    }
+
+    public void refreshEmbeddedContentVisibility() {
         applyLiveAppVisibility();
     }
 
@@ -277,36 +288,16 @@ public final class OneStepWindowView extends FrameLayout {
     }
 
     public boolean requiresUniformFrameScale() {
-        return hasInternalOverlay() || isDesktopHomeShown();
+        return hasInternalOverlay();
     }
 
-    public void showDesktopHome() {
-        ensureDesktopHome();
-        if (desktopHome == null) {
-            return;
-        }
-        desktopHomeShown = true;
-        applyBoundContent();
-        callbacks.configureDesktopHomeViewport(this);
-    }
-
-    public void hideDesktopHome() {
-        if (!desktopHomeShown) {
-            return;
-        }
-        desktopHomeShown = false;
-        applyBoundContent();
-    }
-
-    public boolean isDesktopHomeShown() {
-        return desktopHomeShown && desktopHome != null;
-    }
-
-    public void updateDesktopHomeViewport(int width, int height) {
-        if (!isDesktopHomeShown() || !(desktopHome instanceof FixedViewportFrameLayout)) {
-            return;
-        }
-        ((FixedViewportFrameLayout) desktopHome).setViewportSize(width, height);
+    public void setDividerVisible(boolean visible) {
+        Drawable next = visible ? divider : null;
+        if (getForeground() == next) return;
+        setForeground(next);
+        // Native task bounds come from the embedded view, which must leave the stroke exposed.
+        int inset = visible ? dividerWidth : 0;
+        embeddedContainer.setPadding(inset, inset, inset, inset);
     }
 
     public void setMainWindowMode(boolean mainWindow) {
@@ -320,52 +311,8 @@ public final class OneStepWindowView extends FrameLayout {
         }
     }
 
-    public void rebuildDesktopHomeIfNeeded() {
-        if (desktopHome == null) {
-            if (desktopHomeShown) {
-                ensureDesktopHome();
-            }
-            return;
-        }
-        placeholder.removeView(desktopHome);
-        desktopHome = callbacks.createDesktopHome();
-        if (desktopHome != null) {
-            placeholder.addView(desktopHome, 0, matchFrame());
-            desktopHome.setVisibility(desktopHomeShown ? VISIBLE : GONE);
-        }
-        setMainWindowMode(mainWindow);
-        if (desktopHomeShown && desktopHome != null) {
-            callbacks.configureDesktopHomeViewport(this);
-        }
-    }
-
-    public void invalidatePlaceholderBackground() {
-        placeholder.invalidate();
-    }
-
     public int getSlot() {
         return slot;
-    }
-
-    public View getEmbeddedSurfaceView() {
-        return findSurfaceView(embeddedContainer);
-    }
-
-    private View findSurfaceView(View view) {
-        if (view instanceof SurfaceView) {
-            return view;
-        }
-        if (!(view instanceof ViewGroup)) {
-            return null;
-        }
-        ViewGroup group = (ViewGroup) view;
-        for (int index = 0; index < group.getChildCount(); index++) {
-            View found = findSurfaceView(group.getChildAt(index));
-            if (found != null) {
-                return found;
-            }
-        }
-        return null;
     }
 
     public void setDropHovered(boolean hovered) {
@@ -380,39 +327,10 @@ public final class OneStepWindowView extends FrameLayout {
     public void bind(LauncherApp app, int slot) {
         this.slot = slot;
         boundApp = app;
-        if (app != null) {
-            desktopHomeShown = false;
-        }
         applyBoundContent();
     }
 
-    private void ensureDesktopHome() {
-        if (desktopHome != null) {
-            return;
-        }
-        desktopHome = callbacks.createDesktopHome();
-        if (desktopHome != null) {
-            placeholder.addView(desktopHome, 0, matchFrame());
-        }
-    }
-
     private void applyBoundContent() {
-        boolean showDesktopHome = desktopHomeShown && desktopHome != null;
-        placeholder.setBorderVisible(!showDesktopHome);
-        int placeholderInset = showDesktopHome ? 0 : dp(1);
-        if (placeholder.getPaddingLeft() != placeholderInset) {
-            placeholder.setPadding(placeholderInset, placeholderInset,
-                    placeholderInset, placeholderInset);
-        }
-        if (desktopHome != null) {
-            desktopHome.setVisibility(showDesktopHome ? VISIBLE : GONE);
-        }
-        if (showDesktopHome) {
-            emptyMark.setVisibility(GONE);
-            setAlpha(1f);
-            setLiveAppVisible(false);
-            return;
-        }
         if (boundApp == null) {
             emptyMark.setVisibility(VISIBLE);
             setAlpha(1f);
@@ -490,8 +408,8 @@ public final class OneStepWindowView extends FrameLayout {
             return;
         }
         SideSlotGesturePolicy.Direction previous = sideGesture.direction();
-        SideSlotGesturePolicy.Direction gestureDirection = sideGesture.move(dx, dy, touchSlop,
-                callbacks.isVerticalWindowLayout(), callbacks.getSideDismissDirection());
+        SideSlotGesturePolicy.Direction gestureDirection = sideGesture.moveForDismiss(dx, dy, touchSlop,
+                callbacks.isDismissSwipeVertical(), callbacks.getSideDismissDirection());
         if (gestureDirection != previous) {
             Log.i("VanStep", SHELF_TRACE + "direction slot=" + slot
                     + " from=" + previous + " to=" + gestureDirection
@@ -505,16 +423,16 @@ public final class OneStepWindowView extends FrameLayout {
             callbacks.dragSideShelve(slot, dx, dy);
             return;
         }
-        if (gestureDirection != SideSlotGesturePolicy.Direction.DISMISS) {
+        if (gestureDirection != SideSlotGesturePolicy.Direction.DISMISS || !callbacks.canDismissSlot(slot)) {
             return;
         }
         float visualOffset;
-        if (callbacks.isVerticalWindowLayout()) {
-            visualOffset = Math.max(0f, dy);
+        int direction = callbacks.getSideDismissDirection();
+        if (callbacks.isDismissSwipeVertical()) {
+            visualOffset = dy * direction > 0 ? dy : 0f;
             setTranslationX(0f);
             setTranslationY(visualOffset);
         } else {
-            int direction = callbacks.getSideDismissDirection();
             visualOffset = dx * direction > 0 ? dx : 0f;
             setTranslationX(visualOffset);
             setTranslationY(0f);
@@ -590,7 +508,7 @@ public final class OneStepWindowView extends FrameLayout {
 
     private void applyLiveAppVisibility() {
         boolean visible = requestedLiveAppVisible && internalOverlay == null
-                && !shelfAnimationActive;
+                && !shelfAnimationActive && callbacks.isEmbeddedContentReady(slot);
         boolean retainSurface = internalOverlay == null && !visible && slot >= 0
                 && callbacks.shouldRetainEmbeddedSurface(slot);
         embeddedContainer.setVisibility(visible || retainSurface ? VISIBLE : GONE);

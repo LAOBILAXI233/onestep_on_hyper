@@ -22,9 +22,11 @@ public final class HyperDragDropBridge {
     public interface Host {
         boolean isWorkspacePoint(float x, float y);
 
-        void onHyperDragStarted(String mimeType, boolean image, boolean textDirectToSlot);
+        boolean onHyperDragStarted(String mimeType, boolean image, boolean textDirectToSlot);
 
         void onHyperDragMoved(float x, float y);
+
+        int shareControlsBottomOnScreen();
 
         void onHyperDragEnded();
 
@@ -53,11 +55,9 @@ public final class HyperDragDropBridge {
         return h != null && h.isWorkspacePoint(x, y);
     }
 
-    public static void dragStarted(String mimeType, boolean image, boolean textDirectToSlot) {
+    public static boolean dragStarted(String mimeType, boolean image, boolean textDirectToSlot) {
         Host h = host;
-        if (h != null) {
-            h.onHyperDragStarted(mimeType, image, textDirectToSlot);
-        }
+        return h != null && h.onHyperDragStarted(mimeType, image, textDirectToSlot);
     }
 
     public static void dragMoved(float x, float y) {
@@ -65,6 +65,11 @@ public final class HyperDragDropBridge {
         if (h != null) {
             h.onHyperDragMoved(x, y);
         }
+    }
+
+    public static int shareControlsBottomOnScreen() {
+        Host h = host;
+        return h == null ? 0 : h.shareControlsBottomOnScreen();
     }
 
     public static void dragEnded() {

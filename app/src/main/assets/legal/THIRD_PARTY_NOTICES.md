@@ -2,8 +2,8 @@
 
 ## Lucide Icons
 
-The vector paths in `res/drawable/ic_lucide_*.xml` and
-`res/drawable/ic_media_*.xml` are adapted from Lucide.
+VanStep adapts Lucide icons for the vector drawables in
+`res/drawable/ic_lucide_*.xml` and `res/drawable/ic_media_*.xml`.
 
 Copyright (c) 2022 Lucide Contributors
 
@@ -20,3 +20,9 @@ INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM
 LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR
 OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
 PERFORMANCE OF THIS SOFTWARE.
+
+## Material Icons
+
+VanStep uses AndroidX Compose Material Icons 1.7.8 for the Android vector
+drawables in `app/src/main/res/drawable/ic_van_*.xml`. These icons are licensed
+under the Apache License, Version 2.0.

@@ -1,5 +1,6 @@
 <resources>
-    <string name="app_name">Van Step</string>
+    <string name="app_name" translatable="false">VanStep</string>
+    <string name="shortcut_diagnostics">诊断</string>
     <string name="topbar_photo">Images</string>
     <string name="topbar_file">Files</string>
     <string name="topbar_clipboard">Clipboard</string>
@@ -17,7 +18,7 @@
     <string name="switch_previous_app">Switch to Last App</string>
 
     <string name="scroll_to_top">Back to top</string>
-    <string name="module_description">Van Step for HyperOS / Android 16. 独立 App + Root 桥驱动；可选 LSPosed 增强包恢复系统级体验。</string>
+    <string name="module_description">VanStep 工作台与拖拽分享，使用 LSPosed 在系统框架和兼容桌面中运行。</string>
     <string name="topbar_bookmark">Bookmark</string>
     <string name="media_no_media">No media playing</string>
     <string name="media_hint">Media controls appear here</string>
@@ -33,7 +34,7 @@
     <string name="top_move_right">Move workspace right</string>
     <string name="top_rotate">Force rotate main task</string>
     <string name="top_settings">Settings</string>
-    <string name="top_exit">Exit Van Step</string>
+    <string name="top_exit">Exit VanStep</string>
     <string name="glass_panel_accessibility_title">Workspace quick actions</string>
     <string name="title_bookmark">Recent Bookmarks</string>
     <string name="add_application_shortcut">Tap to Add App Shortcut</string>
@@ -91,17 +92,17 @@
     <string name="miuix_tag_api">独立 App</string>
     <string name="miuix_counter_blacklist">黑名单应用</string>
     <string name="miuix_section_mode">模式控制</string>
-    <string name="miuix_action_enter">进入 Van Step</string>
-    <string name="miuix_action_exit">退出 Van Step</string>
-    <string name="miuix_action_toggle">切换 Van Step</string>
+    <string name="miuix_action_enter">进入 VanStep</string>
+    <string name="miuix_action_exit">退出 VanStep</string>
+    <string name="miuix_action_toggle">切换 VanStep</string>
     <string name="miuix_quick_toggle_hint">轻点立即切换</string>
-    <string name="miuix_control_footer">进入 Van Step 后，侧边栏由本 App 配合 Root 桥驱动；安装可选增强包可恢复状态栏变换等系统级效果。</string>
-    <string name="miuix_title_control">Van Step</string>
+    <string name="miuix_control_footer">进入 VanStep 后，工作台由 LSPosed 模块管理系统任务和手势。</string>
+    <string name="miuix_title_control">@string/app_name</string>
     <string name="miuix_title_gesture">手势与触发</string>
     <string name="miuix_subtitle_gesture">大面积算法、BigBang 与应用黑名单</string>
     <string name="miuix_title_log">运行日志</string>
     <string name="miuix_subtitle_log">定位 SystemUI 与桌面状态</string>
-    <string name="miuix_title_about">关于 Van Step</string>
+    <string name="miuix_title_about">关于 VanStep</string>
     <string name="miuix_gesture_ready_title">软件手势已就绪</string>
     <string name="miuix_gesture_ready_summary_assist">稳按与斜向轨迹负责主判定，HyperOS 面积通道仅作为辅助证据。</string>
     <string name="miuix_gesture_ready_summary_pure">使用稳按与斜向轨迹判定，不依赖压感屏或触摸面积硬件。</string>
@@ -134,7 +135,7 @@
     <string name="miuix_clear_log">清空日志</string>
     <string name="miuix_log_flow_title">复现流程</string>
     <string name="miuix_log_flow_summary">打开开关后持续记录，复现问题后直接提供 onestep.log；关闭开关即停止写入。</string>
-    <string name="miuix_about_title">Van Step</string>
+    <string name="miuix_about_title">@string/app_name</string>
     <string name="miuix_about_platform">平台</string>
     <string name="miuix_about_platform_value">Android 16 / HyperOS</string>
     <string name="miuix_about_api">运行形态</string>

@@ -1,139 +1,97 @@
-# Van Step
+# VanStep
 
-> 将 SmartisanOS 的 **One Step** 侧边栏体验以**独立 App + Root 桥**的形式带入 HyperOS；可选 LSPosed 增强包恢复系统级效果。
-
-[![平台](https://img.shields.io/badge/platform-Android%2015--16-3DDC84?logo=android&logoColor=white)](#环境要求)
+[![Android](https://img.shields.io/badge/Android-15%20%7C%2016-3DDC84?logo=android&logoColor=white)](#环境要求)
 [![HyperOS](https://img.shields.io/badge/HyperOS-2.0%20%7C%203.0-FF6900)](#环境要求)
-[![形态](https://img.shields.io/badge/%E5%BD%A2%E6%80%81-%E7%8B%AC%E7%AB%8B%20App%20%2B%20Root%20%E6%A1%A5-0A84FF)](#安装)
-[![可选增强](https://img.shields.io/badge/%E5%8F%AF%E9%80%89%E5%A2%9E%E5%BC%BA-LSPosed%20%E5%A2%9E%E5%BC%BA%E5%8C%85-6200EE)](https://github.com/LSPosed/LSPosed)
 [![许可证](https://img.shields.io/badge/license-GPL--3.0-blue.svg)](LICENSE)
 
-Smartisan OS 已经远去，但它最好的创意不应被遗忘。Van Step 在现代小米 HyperOS 之上还原了 One Step 侧边栏——将任何内容拖拽到任何地方。：主 App 通过 Root 桥（KSU/Magisk 拉起的 `app_process` 守护进程）完成窗口与任务管理；，可恢复状态栏变换、全局手势接管等需要进程内 Hook 的系统级体验。
+查资料的时候想顺手回条消息，或者把刚截的图发给另一个应用，来回切窗口挺打断思路的。VanStep 把锤子手机上「一步」的用法带回来了。手指从屏幕上角往里一滑，眼前的应用就缩进工作台。旁边留几个位置给别的应用，上面还能随手拖图、拖文件。
 
-## 功能
-
-### 侧边栏
-
-从屏幕边缘滑入，即可查看最近的图片、文件和剪贴板历史。将条目拖拽到应用图标上即可分享，或拖拽到窗口槽位即可在其中打开。
-
-- **最近图片 / 文件 / 剪贴板**，Smartisan三大区，原汁原味
-- **拖拽分享**至应用快捷方式，每次命中时提供触觉反馈
-- **媒体控制**位于顶部栏，重新打开时定位到你上次使用的页面
-- **任务切换**和自由窗口控制，包括主/副分屏互换
-
-
-整合**[HyperdragShare](https://github.com/Leaf-lsgtky/HyperDragShare)** 提供的分词拖拽功能基建，支持从绝大部分app拖拽提取识别到任意应用窗口中，并支持拖拽过程中预览。
-
-### 手势触发方式
-
-| 触发方式 | 工作原理 |
-| --- | --- |
-| 状态栏向斜内滑 | 顶部 overlay 热区判定：左半屏右滑 / 右半屏左滑（对侧映射开对侧小窗） |
-| 热区长按 | 路由到 `BigBangBridge` |
+工作台通过 LSPosed 接收手势，由 Android 的 `system_server` 管理窗口。开好之后，平时用的还是你原来的桌面。
 
 ## 环境要求
 
-- Android 15 – 16（`minSdk 33`，`targetSdk 36`）
-- HyperOS  2.0 / 3.0（已在小米 15 Pro、 和 K40 上测试）
-- Root 权限（Magisk / KernelSU / APatch）——Root 桥守护进程、持久化设置均需要
-- 可选：[LSPosed](https://github.com/LSPosed/LSPosed)（仅当需要安装 LSPosed 增强包以恢复系统级 Hook 效果时）
-！！！在使用前请备份数据 硬盘有价 数据无价！！！
+- 需要支持 libxposed API 102 的 Xposed 框架。Android 15／16 上的 HyperOS 2／3 是主要适配环境。
+- Android 12／12L（API 31／32）已有实时窗口和前台任务入场的兼容路径。MIUI 13 各版本的桌面手势和最近任务还需要上机验证。Android 11 待适配。
+
 ## 安装
-模块挂载是必要的！ 若selinux注入失败可尝试宽容selinux（不推荐）
-1. 安装 Van Step 主 APK（`com.hyper.onestep`），并刷入 KSU/Magisk 模块以拉起 Root 桥守护进程。模块同时把内置锤子桌面（`com.smartisanos.home`）作为系统应用挂载到 `/system/app/SmartisanHome`，工作区的"嵌入桌面"默认选择"内置-锤子桌面"，无需再走数据分区安装。
-2. 在 Root 管理器中授予本应用 **Root 权限**。设置通过 `su` 写入，如果没有 Root 权限，所有开关都会静默回退。
-3.  并在 LSPosed 中启用（作用域：`系统框架` / `系统界面` / `启动器`），重启
 
-### 活动调用
-su -c 'am broadcast -a com.hyper.sidebar.ACTION_OFF_ONE_STEP'
+1. 安装 VanStep APK（`com.hyper.onestep`）。
+2. 在 LSPosed 管理器中启用 VanStep，勾选「系统框架」。MIUI 和 HyperOS 用户还要勾选「系统桌面」（`com.miui.home`），以加载桌面的手势适配。
+3. 首次启用后，等作用域内的进程加载模块。打开一个应用，从左上角或右上角朝屏幕中间斜着往下滑，试试看。
 
-su -c 'am broadcast -a com.hyper.sidebar.ACTION_ON_ONE_STEP'
+## 打开后怎么玩
 
-su -c 'am broadcast -a com.hyper.sidebar.ACTION_TOGGLE_ONE_STEP'
-## 构建
+- **打开工作台**。从支持的全屏应用触发时，当前应用会顺着手势缩进主窗。从系统桌面触发时，有空位就把桌面带进来。也可以点 VanStep 图标打开工作台。
+- **切换应用**。点顶部应用栏可以打开应用，点侧窗可以把它换到主窗。应用列表支持置顶、手动排序和按使用频率排序。把侧窗往外滑，任务就会退到后台，之后还能从系统最近任务接着用。
+- **拖图、拖文件**。顶部有「最近媒体」「近期文件」和「剪贴板」。把条目拖到应用图标上就能分享，拖到窗口里则会尝试在该窗口打开。命中分享目标时会有震动反馈。
+- **长按提取文字和图片**。开启「拖拽分享」后，长按可识别的内容即可提取。文字可以先在分词界面选好，再长按拖到窗口或分享目标。拖动时可以预览内容。
+- **切到播放器**。左右滑动顶部组件，可以在播放器和三个快捷入口之间切换。播放器支持播放、暂停和切歌，下次打开还会记得上次停在哪一页。
+- **返回或退出**。工作台里的返回手势交给焦点应用，Home 在工作台里处理。要结束工作台，用顶部的退出按钮。当前焦点任务会放大回到前台，其他任务会留在系统最近任务里。
+
+## 遇到问题
+
+先打开 **设置 → 诊断**。这里会列出设备信息和 Hook 点位，即使模块还没激活，也可以从这里导出诊断结果。
+
+如果问题能复现，先打开「记录日志」，再做一遍出问题的操作，然后点「导出日志」。文件会保存到 `Download`，里面有系统与桌面版本、屏幕参数、点位匹配结果和工作台日志。同一次手势用同一个 `stream` 编号，可以拿它对照桌面进程与系统进程的记录。系统缓冲区里还能读到的近期兼容事件会附在文件末尾，能读到多少取决于缓冲区保留的内容，以及当前的系统日志权限或 root 授权。
+
+- **上角斜滑没反应**。先确认 LSPosed 支持 API 102，再看诊断页里的系统框架有没有加载 VanStep。
+- **工作台打开了，窗口却没画面**。在日志里找 `Native workspace registered in system_server`，确认窗口服务已经注册。再找 `Settled native slots`，对照任务 ID、槽位和焦点。
+
+还卡着的话，欢迎提 [Issue](https://github.com/LAOBILAXI233/onestep_on_hyper/issues)。带上机型、Android 和 ROM 版本、桌面版本、LSPosed 版本，以及哪一步出了问题。装了框架增强包也请注明。截图或录屏能帮助看清现象，诊断页导出的日志则方便定位代码。
+
+## 构建与开发
+
+用 JDK 21 构建调试 APK。
 
 ```sh
-./gradlew assembleDebug
-
+./gradlew :app:assembleDebug
 ```
 
-需要 JDK 21。Gradle 8.7 会拒绝 JDK 24 并报 `Unsupported class file major version 68` 错误，因此如果你的默认 JVM 是 JDK 24，请将构建指向其他版本：
+Windows PowerShell 下运行 `.\gradlew.bat :app:assembleDebug`。APK 生成在 `app/build/outputs/apk/debug/app-debug.apk`。
 
-```sh
-JAVA_HOME="/path/to/jdk-21" ./gradlew assembleDebug
-
-```
-
-## 项目结构
-
-| 路径 | 内容 |
+| 路径 | 这里放了什么 |
 | --- | --- |
-| `src/` | 侧边栏 UI、数据管理器与全部任务/窗口逻辑（运行于主 App 进程） |
-| `src-stubs/` | AOSP 中不存在的 SmartisanOS 框架类的桩代码 |
-| `lsp-enhance/` | 可选 LSPosed 增强包（独立 APK `com.hyper.onestep.enhance`，SystemUI / system_server / miui.home 三作用域 Hook） |
-| `zygisk/` | Zygisk 原生注入模块（图片拖拽、状态栏等 Hook 的载体） |
-| `packaging/` | KSU/Magisk 模块模板（customize.sh / service.sh / post-fs-data.sh 等）与内置锤子桌面 APK 源料 |
-| `scripts/` | Zygisk 编译、状态栏 overlay 与 KSU/Magisk 发行包打包脚本 |
-| `smartisan-launcher-maintained/` | 内置锤子桌面（`com.smartisanos.home`）的 smali 反编译维护工程 |
-| `res/` | 布局、绘图资源和字符串 |
+| `app/src/main/java/` | 工作台界面与系统任务管理 |
+| `app/src/main/kotlin/` | Compose 设置界面 |
+| `app/src/main/resources/META-INF/xposed/` | LSPosed 模块入口、作用域和热重载配置 |
+| `app/src/main/res/` | 布局、图标和字符串 |
+
+### 窗口怎么进出工作台
+
+VanStep 把每一帧的槽位位置和大小交给 `system_server`。任务 Surface 留在 WindowManager 的原生显示层级里，按原画布比例缩放。传统布局下，焦点窗口接收系统投递的触摸和返回，侧窗上的切换和滑动由工作台处理。退出时，VanStep 恢复任务的窗口模式和边界，再把任务交还给系统。
+
+### Hook 热重载
+
+APK 开启了 API 102 自动热重载。支持该功能的框架可以把更新应用到已加载模块的进程。重载前，VanStep 会先归还工作台任务。要是还有应用正准备入窗，本次重载会暂缓，等启动结束后再试。
+
+抓日志时，可以按 `VanStepXposed`、`VanStepWorkspaceInput`、`OneStepGlobalGesture` 和 `VanStepNativeWindow` 过滤。
+
+### 广播入口
+
+当 VanStep 的界面实例还在运行时，可以用 `ACTION_ON_ONE_STEP` 打开工作台。旧脚本用的 `ACTION_TOGGLE_ONE_STEP` 也能用。工作台已经打开时，重复发送会留在当前工作台。
+
+```sh
+su -c 'am broadcast -a com.hyper.sidebar.ACTION_ON_ONE_STEP'
+```
 
 ## 致谢
 
-**Smartisan Technology（锤子科技）**——感谢 One Step 和 BigBang，以及将它们开源。本项目是 [SmartisanTech/packages_apps_OneStep](https://github.com/SmartisanTech/packages_apps_OneStep) 的移植版本（上游以 Apache License 2.0 发布）；本仓库在其基础上继续开发，并依 Apache-2.0 与 GPL-3.0 的兼容条款，将本项目以 **GPL-3.0** 发布。这里每一个值得称道的交互都是他们的原创；本仓库所做的工作，主要是让这些创意在别人的 ROM 上跑起来。
+VanStep 从 [SmartisanTech/packages_apps_OneStep](https://github.com/SmartisanTech/packages_apps_OneStep) 移植而来。谢谢锤子科技开源 One Step 和 BigBang。原版 BigBang 的 `com.smartisanos.textboom` 也给还原分词动画时序、碎片配色和窗口参数提供了参考。
 
-**BigBang 团队**，其原版 `com.smartisanos.textboom` 构建提供了精确的动画时序、碎片颜色和窗口参数。
-**[HyperdragShare](https://github.com/Leaf-lsgtky/HyperDragShare)**，其分词拖拽功能提供了从绝大部分app拖拽提取识别到任意应用窗口中，并支持拖拽过程中预览。
-**[LSPosed](https://github.com/LSPosed/LSPosed)** 和 [libxposed](https://github.com/libxposed/api) 的作者们——可选增强包仍基于该框架实现进程内 Hook。
-**[Onestep4](https://github.com/SangLuoCN/OneStep4)**，提供思路支持
-**[smartisan-launcher-maintained](https://github.com/rianlu/smartisan-launcher-maintained)**，提供锤子桌面源码支持内置锤子桌面还原启动器体验
-**[Lucide](https://lucide.dev)** 提供的图标集。完整声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
-
-**[Miuix](https://github.com/compose-miuix-ui/miuix)**（compose-miuix-ui）——设置页面的 Compose UI 框架与主题组件基座。
-
-**[SukiSU-Ultra](https://github.com/SukiSU-Ultra/SukiSU-Ultra)**，其 Miuix 风格的管理界面是本模块设置页面的参考——悬浮胶囊底部栏、色调卡片和状态标签均是其 Compose 组件的 View 层移植。其液态玻璃效果则基于 [Kyant0/AndroidLiquidGlass](https://github.com/Kyant0/AndroidLiquidGlass)。
-
-
-### 常见问题
-1. **Root 桥未就绪**：确认已刷入 KSU/Magisk 模块并重启；==模块是必不可少的环节 请不要自行精简==
-2. **权限不足**：检查 Root 管理器是否已授予本应用 **Root 权限**。
-
-33. 自行无法解决的问题 请提交issue至[https://github.com/LAOBILAXI233/onestep_on_hyper](https://github.com/LAOBILAXI233/onestep_on_hyper)
-   提交的issus应该包括但不限于:
-   1. 系统版本
-   2. HyperOS版本
-   3. LSPosed版本（若安装增强包）
-   4. 出现问题的具体操作
-   5. 出现问题的具体描述
-   6. 出现问题的具体截图
-   7. 出现问题的具体日志
-   日志的获取方式:/data/data/com.hyper.onestep/files/onestep/onestep.log
-### 简易操作指南
-1. **onestep启动**：从状态栏边缘斜向内滑动（左半屏右滑 / 右半屏左滑），即可打开侧边栏。在侧边栏中，你可以查看最近的图片、文件和剪贴板历史，并将条目拖拽到应用图标上即可分享，或拖拽到窗口槽位即可在其中打开。!![alt text](PixPin_2026-09-06_22-45-18.png)
-2. **嵌入桌面**：进入 Van Step 后，在主区上滑（Home 手势）即可唤出嵌入的桌面启动器；点开 app 会直接成为主区任务，退出 Van Step 则无缝回到真实桌面。
-3. **媒体控制**：在侧边栏的顶部栏，你可以找到媒体控制按钮，包括播放、暂停、上一首、下一首等操作。
-4.媒体控制与近期图片、文件、剪贴板历史切换! 向左滑动解锁三大金刚键（bushi）长按可与窗口互动
-5.**拖拽分享**当拖拽分享的前置权限都齐全的情况下 长按可提取文字/图片，文字在分词界面分词后继续长按可以与窗口互动
-6**solt操作**对对应槽位窗口向上滑动，即可将对应任务置于后台而不结束。同理向外侧滑动结束进程![alt text](PixPin_2026-09-06_22-48-28.png)
-
-
-应用列表支持置顶 自定义排序 使用频率排序
-未说明的功能请自行探索吧 : >
-
-
-## 贡献
-如果你有更好的想法，欢迎提交 Pull Request 或 Issue。
-欢迎提交 Pull Request 或 Issue。:)
-
-# 可以给我点个star吗？:)
-
-
-
+- [HyperDragShare](https://github.com/Leaf-lsgtky/HyperDragShare) 为分词、拖拽分享和拖动预览打下了基础。
+- [LSPosed](https://github.com/LSPosed/LSPosed) 和 [libxposed](https://github.com/libxposed/api) 提供了系统框架和桌面进程的 Hook 接口。
+- [OneStep4](https://github.com/SangLuoCN/OneStep4) 提供了实现思路。[smartisan-launcher-maintained](https://github.com/rianlu/smartisan-launcher-maintained) 为旧版集成提供了锤子桌面的维护源码。
+- 设置页使用 [Miuix](https://github.com/compose-miuix-ui/miuix)。底部悬浮栏、卡片和状态标签参考了 [SukiSU-Ultra](https://github.com/SukiSU-Ultra/SukiSU-Ultra) 的管理界面。液态玻璃效果基于 [AndroidLiquidGlass](https://github.com/Kyant0/AndroidLiquidGlass)。
+- 部分图标来自 [Lucide](https://lucide.dev)。
 
 ## 许可证
 
-**GPL-3.0**——详见 [LICENSE](LICENSE)。本项目基于 Apache-2.0 许可的 Smartisan OneStep 移植，依 Apache-2.0 与 GPL-3.0 的兼容条款以 GPL-3.0 继续发布；第三方组件（Miuix、Lucide、LSPosed 等）各自遵循其原始许可证，详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
-## Buy me a coffee
-如果你觉得这个项目对你有帮助，欢迎请我喝杯咖啡。
-![alt text](PixPin_2026-09-06_22-43-40-1.png)
-# 贡献者名单
-感谢各位贡献者对本项目的支持与贡献！能让我们走的更远
+上游 Smartisan OneStep 以 Apache-2.0 发布。本项目以 [GPL-3.0](LICENSE) 发布，第三方组件遵循各自的许可证。图标的版权与许可见 [第三方声明](THIRD_PARTY_NOTICES.md)。
+
+## 参与项目
+
+遇到问题或有个想做的小功能，欢迎开 Issue，也可以直接发 Pull Request。谢谢每一位愿意试用、反馈和贡献代码的人。
+
+如果 VanStep 刚好让你少切了几次应用，欢迎点个 Star。
+BUY ME A COFFEE :)
+![请我喝杯咖啡的二维码](PixPin_2026-09-06_22-43-40-1.png)

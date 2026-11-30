@@ -31,6 +31,7 @@ public final class SystemUiController implements AutoCloseable {
     private Boolean appliedHideStatusBar;
     private Boolean appliedHoldWindowFocus;
     private Boolean appliedSystemAppInstall;
+    private boolean hostTextInputActive;
 
     public SystemUiController(Activity activity,
                               BooleanSupplier hideStatusBar, BooleanSupplier destroyed,
@@ -60,7 +61,7 @@ public final class SystemUiController implements AutoCloseable {
                 && appliedHoldWindowFocus == shouldHoldWindowFocus
                 && appliedSystemAppInstall != null
                 && appliedSystemAppInstall == isSystemAppInstall) {
-            if ((shouldHideStatusBar || shouldHoldWindowFocus)
+            if (needsKeyFocusAnchor()
                     && (defaultDisplayFocusWindow == null
                     || !defaultDisplayFocusWindow.isShowing())) {
                 activity.getWindow().getDecorView().post(this::ensureDefaultDisplayFocusWindow);
@@ -89,14 +90,24 @@ public final class SystemUiController implements AutoCloseable {
         appliedSystemAppInstall = null;
     }
 
+    public void setHostTextInputActive(boolean active) {
+        if (hostTextInputActive == active) return;
+        hostTextInputActive = active;
+        applyHostWindowFocus();
+    }
+
     @Override
     public void close() {
         dismissDefaultDisplayFocusWindow();
     }
 
+    private boolean needsKeyFocusAnchor() {
+        return !hostTextInputActive && (hideStatusBar.getAsBoolean() || holdWindowFocus.getAsBoolean());
+    }
+
     private void applyHostWindowFocus() {
         Window window = activity.getWindow();
-        if (hideStatusBar.getAsBoolean() || holdWindowFocus.getAsBoolean()) {
+        if (needsKeyFocusAnchor()) {
             if ((window.getAttributes().flags
                     & WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) == 0) {
                 window.addFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE);
@@ -114,7 +125,7 @@ public final class SystemUiController implements AutoCloseable {
     @SuppressLint("GestureBackNavigation")
     private void ensureDefaultDisplayFocusWindow() {
         if (destroyed.getAsBoolean() || activity.isFinishing()
-                || !(hideStatusBar.getAsBoolean() || holdWindowFocus.getAsBoolean())) {
+                || !needsKeyFocusAnchor()) {
             return;
         }
         if (defaultDisplayFocusWindow != null && defaultDisplayFocusWindow.isShowing()) {

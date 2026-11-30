@@ -13,10 +13,12 @@ import android.view.SurfaceControl;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.animation.AccelerateDecelerateInterpolator;
+import android.view.animation.LinearInterpolator;
 
 import androidx.annotation.RequiresApi;
 
-import com.hyper.onestep.RootVirtualDisplayHost;
+import com.hyper.onestep.feature.embedding.WindowAnimationSurface;
+import com.hyper.onestep.feature.embedding.WorkspaceTaskHost;
 import com.hyper.onestep.feature.embedding.EmbeddedAppHost;
 import com.hyper.onestep.model.LauncherApp;
 
@@ -24,8 +26,6 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
-
-import static com.hyper.onestep.data.settings.OneStepSettings.MAX_SIDE_WINDOWS;
 
 public final class WindowAnimationController {
     public interface Callbacks {
@@ -42,7 +42,6 @@ public final class WindowAnimationController {
     }
 
     private static final String TAG = "VanStep";
-    private static final int MAX_WINDOWS = MAX_SIDE_WINDOWS + 2;
     private static final int WINDOW_FRAME_SWITCH_ANIMATION_MS = 200;
     private volatile int animationDurationMs = WINDOW_FRAME_SWITCH_ANIMATION_MS;
 
@@ -54,7 +53,7 @@ public final class WindowAnimationController {
     private static final long POST_ANIMATION_ROLE_REFRESH_DELAY_MS = 48L;
 
     private final Callbacks callbacks;
-    private ValueAnimator windowSurfaceAnimator;
+    private ValueAnimator windowAnimator;
     private List<WindowSurfaceAnimationTarget> windowSurfaceAnimationTargets =
             Collections.emptyList();
     private boolean running;
@@ -63,6 +62,8 @@ public final class WindowAnimationController {
     
     private Rect[] lastTargetRects;
     private Runnable lastOnAnimationFinished;
+    private Runnable pendingLayoutCompletion;
+    private final Runnable completeLayout = this::completePendingLayout;
 
     public WindowAnimationController(Callbacks callbacks) {
         this.callbacks = callbacks;
@@ -74,12 +75,19 @@ public final class WindowAnimationController {
 
     public void animate(Rect[] targetRects, Runnable onAnimationFinished,
                         boolean allowSurfaceLayerAnimation) {
+        animate(targetRects, onAnimationFinished, allowSurfaceLayerAnimation, false);
+    }
+
+    public void animate(Rect[] targetRects, Runnable onAnimationFinished,
+                        boolean allowSurfaceLayerAnimation, boolean linear) {
         int animationGeneration = ++generation;
+        clearPendingLayout();
+        cancelActiveAnimation();
         running = true;
         lastTargetRects = targetRects;
         lastOnAnimationFinished = onAnimationFinished;
         int changingWindowCount = 0;
-        for (int slot = 0; slot < MAX_WINDOWS; slot++) {
+        for (int slot = 0; slot < targetRects.length; slot++) {
             OneStepWindowView windowView = windowViews()[slot];
             if (windowView.getVisibility() == View.VISIBLE
                     && !getWindowFrame(windowView).equals(targetRects[slot])) {
@@ -91,89 +99,93 @@ public final class WindowAnimationController {
             return;
         }
         callbacks.beginCriticalSection();
-        if (allowSurfaceLayerAnimation
-                && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            List<WindowSurfaceAnimationTarget> surfaceTargets =
-                    collectWindowSurfaceAnimationTargets(targetRects, changingWindowCount);
-            if (!surfaceTargets.isEmpty()) {
-                animateWindowSurfaceLayers(animationGeneration, targetRects, surfaceTargets,
-                        onAnimationFinished);
-                return;
-            }
-            Log.d(TAG, "Surface switch animation unavailable: changing=" + changingWindowCount);
+        List<WindowSurfaceAnimationTarget> surfaces = Collections.emptyList();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            surfaces = collectWindowSurfaceAnimationTargets(targetRects, changingWindowCount,
+                    allowSurfaceLayerAnimation);
         }
-        final int[] remainingAnimations = {changingWindowCount};
-        final int frameWindowCount = changingWindowCount;
-        final long framePathStartNanos = SystemClock.elapsedRealtimeNanos();
+        List<FrameTarget> frames = collectFrameTargets(targetRects, surfaces);
         callbacks.applyWindowZOrder();
-        for (int slot = 0; slot < MAX_WINDOWS; slot++) {
-            OneStepWindowView windowView = windowViews()[slot];
-            windowView.animate().cancel();
-            if (windowView.getVisibility() != View.VISIBLE) {
-                setWindowFrame(windowView, targetRects[slot]);
-                resetWindowTransform(windowView);
-                continue;
+        if (!surfaces.isEmpty() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            animateWindowSurfaceLayers(animationGeneration, targetRects, surfaces, frames,
+                    onAnimationFinished, linear);
+            return;
+        }
+        // Shelf touch feedback also uses View.animate(). A slot touch must never cancel the
+        // completion of the workspace transition or leave input gated on the old layout.
+        ValueAnimator animator = createWindowAnimator(linear);
+        animator.addUpdateListener(value -> applyFrames(frames, (float) value.getAnimatedValue()));
+        animator.addListener(new AnimatorListenerAdapter() {
+            @Override public void onAnimationEnd(Animator animation) {
+                if (animationGeneration != generation || animation != windowAnimator) return;
+                windowAnimator = null;
+                finishWindowFrameAnimation(targetRects, onAnimationFinished);
+                Log.d(TAG, "Window frames settled: slots=" + frames.size());
             }
-            Rect currentRect = getWindowFrame(windowView);
-            Rect targetRect = targetRects[slot];
-            if (currentRect.equals(targetRect)) {
-                resetWindowTransform(windowView);
-                continue;
+        });
+        animator.start();
+    }
+
+    private record FrameTarget(View view, float dx, float dy, float sx, float sy) {}
+
+    private List<FrameTarget> collectFrameTargets(Rect[] targetRects,
+                                                  List<WindowSurfaceAnimationTarget> surfaces) {
+        List<FrameTarget> frames = new ArrayList<>();
+        for (int slot = 0; slot < targetRects.length; slot++) {
+            OneStepWindowView view = windowViews()[slot];
+            resetWindowTransform(view);
+            if (view.getVisibility() != View.VISIBLE) continue;
+            Rect start = getWindowFrame(view);
+            Rect end = targetRects[slot];
+            if (start.equals(end) || start.isEmpty()) continue;
+            boolean detached = false;
+            for (WindowSurfaceAnimationTarget surface : surfaces) {
+                if (surface.slot == slot) {
+                    detached = true;
+                    break;
+                }
             }
-            float targetScaleX = targetRect.width() / Math.max(1f, currentRect.width());
-            float targetScaleY = targetRect.height() / Math.max(1f, currentRect.height());
-            float targetTranslationX;
-            float targetTranslationY;
-            if (windowView.requiresUniformFrameScale()) {
-                float uniformScale = Math.min(targetScaleX, targetScaleY);
-                targetScaleX = uniformScale;
-                targetScaleY = uniformScale;
-                windowView.setPivotX(currentRect.width() / 2f);
-                windowView.setPivotY(currentRect.height() / 2f);
-                targetTranslationX = (targetRect.left + targetRect.right
-                        - currentRect.left - currentRect.right) / 2f;
-                targetTranslationY = (targetRect.top + targetRect.bottom
-                        - currentRect.top - currentRect.bottom) / 2f;
-            } else {
-                configureWindowPivot(windowView, currentRect, targetRect);
-                targetTranslationX = calculateTranslationX(
-                        windowView, currentRect, targetRect, targetScaleX);
-                targetTranslationY = calculateTranslationY(
-                        windowView, currentRect, targetRect, targetScaleY);
+            float sx = end.width() / (float) start.width();
+            float sy = end.height() / (float) start.height();
+            float dx = end.left - start.left;
+            float dy = end.top - start.top;
+            if (!detached && (view.requiresUniformFrameScale()
+                    || (windowApps()[slot] != null && embeddedHosts()[slot] instanceof WorkspaceTaskHost))) {
+                sx = sy = Math.min(sx, sy);
+                dx += (end.width() - start.width() * sx) / 2f;
+                dy += (end.height() - start.height() * sy) / 2f;
             }
-            windowView.animate()
-                    .translationX(targetTranslationX)
-                    .translationY(targetTranslationY)
-                    .scaleX(targetScaleX)
-                    .scaleY(targetScaleY)
-                    .setDuration(animationDurationMs)
-                    .setInterpolator(new AccelerateDecelerateInterpolator())
-                    .withEndAction(() -> {
-                        if (animationGeneration != generation) {
-                            return;
-                        }
-                        remainingAnimations[0]--;
-                        if (remainingAnimations[0] == 0) {
-                            finishWindowFrameAnimation(targetRects, onAnimationFinished);
-                            Log.i(TAG, String.format(Locale.US,
-                                    "Frame switch animation metrics: total=%.3fms, windows=%d",
-                                    (SystemClock.elapsedRealtimeNanos() - framePathStartNanos)
-                                            / 1_000_000d, frameWindowCount));
-                        }
-                    })
-                    .start();
+            view.setPivotX(0f);
+            view.setPivotY(0f);
+            frames.add(new FrameTarget(view, dx, dy, sx, sy));
+        }
+        return frames;
+    }
+
+    private static void applyFrames(List<FrameTarget> frames, float progress) {
+        for (FrameTarget target : frames) {
+            View view = target.view();
+            view.setTranslationX(progress * target.dx());
+            view.setTranslationY(progress * target.dy());
+            view.setScaleX(1f + progress * (target.sx() - 1f));
+            view.setScaleY(1f + progress * (target.sy() - 1f));
         }
     }
 
+    private ValueAnimator createWindowAnimator(boolean linear) {
+        ValueAnimator animator = ValueAnimator.ofFloat(0f, 1f);
+        animator.setDuration(animationDurationMs);
+        animator.setInterpolator(linear ? new LinearInterpolator() : new AccelerateDecelerateInterpolator());
+        windowAnimator = animator;
+        return animator;
+    }
+
     private List<WindowSurfaceAnimationTarget> collectWindowSurfaceAnimationTargets(
-            Rect[] targetRects, int changingWindowCount) {
-        if (changingWindowCount < 2) {
-            return Collections.emptyList();
-        }
+            Rect[] targetRects, int changingWindowCount, boolean allowSurfaceLayerAnimation) {
         int[] workspaceLocation = new int[2];
         workspace().getLocationInWindow(workspaceLocation);
         List<WindowSurfaceAnimationTarget> targets = new ArrayList<>(changingWindowCount);
-        for (int slot = 0; slot < MAX_WINDOWS; slot++) {
+        for (int slot = 0; slot < targetRects.length; slot++) {
             OneStepWindowView windowView = windowViews()[slot];
             if (windowView.getVisibility() != View.VISIBLE) {
                 continue;
@@ -184,40 +196,41 @@ public final class WindowAnimationController {
                 continue;
             }
             EmbeddedAppHost embeddedHost = embeddedHosts()[slot];
-            if (windowApps()[slot] == null || !(embeddedHost instanceof RootVirtualDisplayHost)) {
+            if (windowApps()[slot] == null || !(embeddedHost instanceof WindowAnimationSurface)) {
                 continue;
             }
-            RootVirtualDisplayHost host = (RootVirtualDisplayHost) embeddedHost;
+            WindowAnimationSurface host = (WindowAnimationSurface) embeddedHost;
+            // Native tasks are outside the View tree and need frame updates even in View-only layouts.
+            if (!(host instanceof WorkspaceTaskHost)
+                    && (!allowSurfaceLayerAnimation || changingWindowCount < 2)) continue;
             if (!host.ensureWindowAnimationLeash()) {
                 continue;
             }
             targets.add(new WindowSurfaceAnimationTarget(slot, host, currentRect, targetRect,
                     workspaceLocation[0], workspaceLocation[1]));
         }
-        return targets.size() >= 2 ? targets : Collections.emptyList();
+        return targets.size() >= 2 || (targets.size() == 1 && targets.get(0).host instanceof WorkspaceTaskHost)
+                ? targets : Collections.emptyList();
     }
 
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
     private void animateWindowSurfaceLayers(int animationGeneration, Rect[] targetRects,
                                             List<WindowSurfaceAnimationTarget> targets,
-                                            Runnable onAnimationFinished) {
-        cancel();
-        SurfaceControl.Transaction transaction = new SurfaceControl.Transaction();
+                                            List<FrameTarget> frames,
+                                            Runnable onAnimationFinished, boolean linear) {
+        boolean nativeFrames = targets.stream().allMatch(target -> target.host instanceof WorkspaceTaskHost);
+        SurfaceControl.Transaction transaction = nativeFrames ? null : new SurfaceControl.Transaction();
         for (WindowSurfaceAnimationTarget target : targets) {
             int layer = WINDOW_SURFACE_ANIMATION_LAYER_BASE + target.slot;
             if (target.slot == activeMainSlot()) {
-                layer += MAX_WINDOWS;
+                layer += targetRects.length;
             }
             target.host.prepareWindowSurfaceAnimation(transaction, layer);
         }
-        transaction.apply();
-        Log.d(TAG, "Window switch uses SurfaceControl leashes: count=" + targets.size());
+        if (transaction != null) transaction.apply();
 
-        ValueAnimator animator = ValueAnimator.ofFloat(0f, 1f);
-        windowSurfaceAnimator = animator;
+        ValueAnimator animator = createWindowAnimator(linear);
         windowSurfaceAnimationTargets = targets;
-        animator.setDuration(animationDurationMs);
-        animator.setInterpolator(new AccelerateDecelerateInterpolator());
         final long animationStartNanos = SystemClock.elapsedRealtimeNanos();
         final long[] lastFrameStartNanos = {0L};
         final long[] frameIntervalTotalNanos = {0L};
@@ -227,7 +240,7 @@ public final class WindowAnimationController {
         final int[] frameCount = {0};
         animator.addUpdateListener(valueAnimator -> {
             if (animationGeneration != generation
-                    || windowSurfaceAnimator != valueAnimator) {
+                    || windowAnimator != valueAnimator) {
                 return;
             }
             long frameStartNanos = SystemClock.elapsedRealtimeNanos();
@@ -239,10 +252,11 @@ public final class WindowAnimationController {
             lastFrameStartNanos[0] = frameStartNanos;
             frameCount[0]++;
             float progress = (float) valueAnimator.getAnimatedValue();
+            applyFrames(frames, progress);
             for (WindowSurfaceAnimationTarget target : targets) {
                 target.apply(transaction, progress);
             }
-            transaction.apply();
+            if (transaction != null) transaction.apply();
             long transactionNanos = SystemClock.elapsedRealtimeNanos() - frameStartNanos;
             transactionTotalNanos[0] += transactionNanos;
             maxTransactionNanos[0] = Math.max(maxTransactionNanos[0], transactionNanos);
@@ -259,8 +273,15 @@ public final class WindowAnimationController {
             public void onAnimationEnd(Animator animation) {
                 long animatorEndNanos = SystemClock.elapsedRealtimeNanos();
                 if (cancelled || animationGeneration != generation
-                        || windowSurfaceAnimator != animation) {
-                    transaction.close();
+                        || windowAnimator != animation) {
+                    if (transaction != null) transaction.close();
+                    return;
+                }
+                if (nativeFrames) {
+                    finishCommittedWindowSurfaceAnimation(animationGeneration, animation, targetRects,
+                            targets, onAnimationFinished, animationStartNanos, animatorEndNanos,
+                            frameCount[0], frameIntervalTotalNanos[0], maxFrameIntervalNanos[0],
+                            transactionTotalNanos[0], maxTransactionNanos[0]);
                     return;
                 }
                 transaction.addTransactionCommittedListener(
@@ -286,10 +307,10 @@ public final class WindowAnimationController {
             long frameIntervalTotalNanos, long maxFrameIntervalNanos,
             long transactionTotalNanos, long maxTransactionNanos) {
         if (animationGeneration != generation
-                || windowSurfaceAnimator != animation) {
+                || windowAnimator != animation) {
             return;
         }
-        windowSurfaceAnimator = null;
+        windowAnimator = null;
         windowSurfaceAnimationTargets = Collections.emptyList();
         long finishStartNanos = SystemClock.elapsedRealtimeNanos();
         finishWindowFrameAnimation(targetRects, onAnimationFinished, targets);
@@ -311,10 +332,10 @@ public final class WindowAnimationController {
                 averageTransactionMs, maxTransactionNanos / 1_000_000d, targets.size()));
     }
 
-    public void cancel() {
-        ValueAnimator animator = windowSurfaceAnimator;
+    private void cancelActiveAnimation() {
+        ValueAnimator animator = windowAnimator;
         List<WindowSurfaceAnimationTarget> targets = windowSurfaceAnimationTargets;
-        windowSurfaceAnimator = null;
+        windowAnimator = null;
         windowSurfaceAnimationTargets = Collections.emptyList();
         if (animator != null) {
             animator.cancel();
@@ -346,12 +367,10 @@ public final class WindowAnimationController {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             workspace().suppressLayout(true);
         }
-        for (int slot = 0; slot < MAX_WINDOWS; slot++) {
+        for (int slot = 0; slot < targetRects.length; slot++) {
             OneStepWindowView windowView = windowViews()[slot];
             setWindowFrame(windowView, targetRects[slot]);
-            if (surfaceTargets.isEmpty()) {
-                resetWindowTransform(windowView);
-            }
+            resetWindowTransform(windowView);
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             workspace().suppressLayout(false);
@@ -361,9 +380,11 @@ public final class WindowAnimationController {
             callbacks.applyWindowZOrder();
             finishWindowSurfaceAnimations(surfaceTargets);
         }
-        Runnable refreshAction = onAnimationFinished != null
+        lastTargetRects = null;
+        lastOnAnimationFinished = null;
+        pendingLayoutCompletion = onAnimationFinished != null
                 ? onAnimationFinished : callbacks::refreshAllEmbeddedSlotLayouts;
-        workspace().postDelayed(refreshAction, POST_ANIMATION_ROLE_REFRESH_DELAY_MS);
+        mainHandler().postDelayed(completeLayout, POST_ANIMATION_ROLE_REFRESH_DELAY_MS);
         callbacks.scheduleDeferredWorkFlush();
     }
 
@@ -385,18 +406,28 @@ public final class WindowAnimationController {
 
     private final class WindowSurfaceAnimationTarget {
         final int slot;
-        final RootVirtualDisplayHost host;
+        final WindowAnimationSurface host;
         final Rect startRect;
         final Rect endRect;
 
-        WindowSurfaceAnimationTarget(int slot, RootVirtualDisplayHost host, Rect startRect,
+        WindowSurfaceAnimationTarget(int slot, WindowAnimationSurface host, Rect startRect,
                                      Rect endRect, int windowOffsetX, int windowOffsetY) {
             this.slot = slot;
             this.host = host;
             this.startRect = new Rect(startRect);
             this.endRect = new Rect(endRect);
-            this.startRect.offset(windowOffsetX, windowOffsetY);
-            this.endRect.offset(windowOffsetX, windowOffsetY);
+            if (host instanceof WorkspaceTaskHost task) {
+                // Native tasks follow this view frame. Use the layout anchor's
+                // actual frame and carry its current insets through to the destination.
+                this.startRect.set(task.getWindowBounds());
+                this.endRect.set(this.startRect.left + endRect.left - startRect.left,
+                        this.startRect.top + endRect.top - startRect.top,
+                        this.startRect.right + endRect.right - startRect.right,
+                        this.startRect.bottom + endRect.bottom - startRect.bottom);
+            } else {
+                this.startRect.offset(windowOffsetX, windowOffsetY);
+                this.endRect.offset(windowOffsetX, windowOffsetY);
+            }
         }
 
         @RequiresApi(Build.VERSION_CODES.TIRAMISU)
@@ -418,23 +449,49 @@ public final class WindowAnimationController {
         return running;
     }
 
+    public boolean hasUnsettledLayout() {
+        return running || pendingLayoutCompletion != null;
+    }
+
     public long getLastAnimationEndUptime() {
         return lastAnimationEndUptime;
     }
 
+    private void clearPendingLayout() {
+        mainHandler().removeCallbacks(completeLayout);
+        pendingLayoutCompletion = null;
+    }
+
+    public void completePendingLayout() {
+        Runnable completion = pendingLayoutCompletion;
+        clearPendingLayout();
+        if (completion != null) {
+            completion.run();
+        }
+    }
+
     public void cancelAndReset() {
         generation++;
-        cancel();
+        clearPendingLayout();
+        cancelActiveAnimation();
+        if (running) {
+            for (OneStepWindowView view : windowViews()) {
+                if (view != null) resetWindowTransform(view);
+            }
+        }
+        lastTargetRects = null;
+        lastOnAnimationFinished = null;
         running = false;
     }
 
     public void finishNow() {
         if (!running) {
+            completePendingLayout();
             return;
         }
         generation++;
-        ValueAnimator animator = windowSurfaceAnimator;
-        windowSurfaceAnimator = null;
+        ValueAnimator animator = windowAnimator;
+        windowAnimator = null;
         List<WindowSurfaceAnimationTarget> surfaceTargets = windowSurfaceAnimationTargets;
         windowSurfaceAnimationTargets = Collections.emptyList();
         if (animator != null) {
@@ -447,12 +504,8 @@ public final class WindowAnimationController {
         running = false;
         lastAnimationEndUptime = SystemClock.uptimeMillis();
         if (targetRects != null) {
-            
-            
-            finishWindowFrameAnimation(targetRects, null, surfaceTargets);
-        }
-        if (finished != null) {
-            finished.run();
+            finishWindowFrameAnimation(targetRects, finished, surfaceTargets);
+            completePendingLayout();
         }
     }
 
@@ -462,40 +515,6 @@ public final class WindowAnimationController {
     private ViewGroup workspace() { return callbacks.workspace(); }
     private Handler mainHandler() { return callbacks.mainHandler(); }
     private int activeMainSlot() { return callbacks.activeMainSlot(); }
-
-    private static void configureWindowPivot(View view, android.graphics.Rect currentRect,
-                                             android.graphics.Rect targetRect) {
-        float pivotX;
-        if (targetRect.left == currentRect.left) {
-            pivotX = 0f;
-        } else if (targetRect.right == currentRect.right) {
-            pivotX = currentRect.width();
-        } else {
-            pivotX = currentRect.width() / 2f;
-        }
-        float pivotY;
-        if (targetRect.top == currentRect.top) {
-            pivotY = 0f;
-        } else if (targetRect.bottom == currentRect.bottom) {
-            pivotY = currentRect.height();
-        } else {
-            pivotY = currentRect.height() / 2f;
-        }
-        view.setPivotX(pivotX);
-        view.setPivotY(pivotY);
-    }
-
-    private static float calculateTranslationX(
-            View view, android.graphics.Rect currentRect, android.graphics.Rect targetRect,
-            float scaleX) {
-        return targetRect.left - currentRect.left - view.getPivotX() * (1f - scaleX);
-    }
-
-    private static float calculateTranslationY(
-            View view, android.graphics.Rect currentRect, android.graphics.Rect targetRect,
-            float scaleY) {
-        return targetRect.top - currentRect.top - view.getPivotY() * (1f - scaleY);
-    }
 
     private static android.graphics.Rect getWindowFrame(View view) {
         ViewGroup.LayoutParams rawParams = view.getLayoutParams();

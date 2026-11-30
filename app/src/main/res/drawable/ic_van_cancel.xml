@@ -1,0 +1,10 @@
+<!-- Material Icons geometry from AndroidX Compose Material Icons 1.7.8 (Apache-2.0). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M12,2 C6.47,2,2,6.47,2,12 s4.47,10,10,10 s10,-4.47,10,-10 S17.53,2,12,2 Z M16.3,16.3 c-0.39,0.39,-1.02,0.39,-1.41,0 L12,13.41 L9.11,16.3 c-0.39,0.39,-1.02,0.39,-1.41,0 c-0.39,-0.39,-0.39,-1.02,0,-1.41 L10.59,12 L7.7,9.11 c-0.39,-0.39,-0.39,-1.02,0,-1.41 c0.39,-0.39,1.02,-0.39,1.41,0 L12,10.59 l2.89,-2.89 c0.39,-0.39,1.02,-0.39,1.41,0 c0.39,0.39,0.39,1.02,0,1.41 L13.41,12 l2.89,2.89 c0.38,0.38,0.38,1.02,0,1.41 Z" />
+</vector>

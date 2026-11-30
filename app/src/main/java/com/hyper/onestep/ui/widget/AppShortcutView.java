@@ -19,12 +19,10 @@ import com.hyper.onestep.model.LauncherApp;
 public final class AppShortcutView extends LinearLayout {
     public enum AppStatus {
         NONE,
-        BACKGROUND,
-        FOREGROUND
+        RUNNING
     }
 
-    private static final int BACKGROUND_STATUS_COLOR = 0xff0a84ff;
-    private static final int FOREGROUND_STATUS_COLOR = 0xff34c759;
+    private static final int RUNNING_STATUS_COLOR = 0xff34c759;
 
     private final FrameLayout iconFrame;
     private final ImageView icon;
@@ -34,6 +32,7 @@ public final class AppShortcutView extends LinearLayout {
     private TextView pinnedBadge;
     private final TextView label;
     private Drawable boundIcon;
+    private LauncherApp boundApp;
     private String instanceKey = "";
     private String appLabel = "";
     private boolean statusIndicatorEnabled;
@@ -78,6 +77,7 @@ public final class AppShortcutView extends LinearLayout {
     }
 
     public void bind(LauncherApp app) {
+        boundApp = app;
         instanceKey = app.instanceKey();
         appLabel = app.label;
         bindIconDrawable(app.icon);
@@ -88,6 +88,7 @@ public final class AppShortcutView extends LinearLayout {
     }
 
     public void bindIcon(Drawable drawable, String description) {
+        boundApp = null;
         instanceKey = "";
         appLabel = description == null ? "" : description;
         bindIconDrawable(drawable);
@@ -142,6 +143,10 @@ public final class AppShortcutView extends LinearLayout {
 
     public String getInstanceKeyValue() {
         return instanceKey;
+    }
+
+    public LauncherApp getBoundApp() {
+        return boundApp;
     }
 
     public void setActive(boolean active) {
@@ -227,8 +232,7 @@ public final class AppShortcutView extends LinearLayout {
             statusParams.gravity = gravity;
             statusIndicator.setLayoutParams(statusParams);
         }
-        statusMarker.setColor(appStatus == AppStatus.FOREGROUND
-                ? FOREGROUND_STATUS_COLOR : BACKGROUND_STATUS_COLOR);
+        statusMarker.setColor(RUNNING_STATUS_COLOR);
         statusIndicator.setVisibility(VISIBLE);
     }
 
@@ -236,10 +240,8 @@ public final class AppShortcutView extends LinearLayout {
         String suffix = "";
         if (pinned) {
             suffix = "，已置顶";
-        } else if (statusIndicatorEnabled && appStatus != AppStatus.NONE) {
-            suffix = appStatus == AppStatus.FOREGROUND
-                    ? "，已在窗口中打开" : "，正在后台运行";
         }
+        if (statusIndicatorEnabled && appStatus == AppStatus.RUNNING) suffix += "，正在运行";
         String description = appLabel + suffix;
         if (!TextUtils.equals(getContentDescription(), description)) {
             setContentDescription(description);
