@@ -12,7 +12,8 @@ import com.hyper.onestep.data.settings.WorkspaceActivation;
 
 public final class HomeRedirectActivity extends Activity {
     private static final String TAG = "VanStep";
-    private static final String ACTION_OPEN_DIAGNOSTICS = "com.hyper.onestep.action.OPEN_DIAGNOSTICS";
+    private static final String ACTION_OPEN_DIAGNOSTICS =
+            BuildConfig.APPLICATION_ID + ".action.OPEN_DIAGNOSTICS";
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {

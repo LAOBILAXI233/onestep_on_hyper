@@ -6,8 +6,8 @@
         android:icon="@mipmap/ic_launcher"
         android:shortcutShortLabel="@string/shortcut_diagnostics">
         <intent
-            android:action="com.hyper.onestep.action.OPEN_DIAGNOSTICS"
-            android:targetPackage="com.hyper.onestep"
+            android:action="io.github.laobilaxi233.vanstep.action.OPEN_DIAGNOSTICS"
+            android:targetPackage="io.github.laobilaxi233.vanstep"
             android:targetClass="com.hyper.onestep.HomeRedirectActivity" />
     </shortcut>
 </shortcuts>

@@ -5,6 +5,8 @@ import static org.junit.Assert.assertTrue;
 
 import android.content.Intent;
 
+import com.hyper.onestep.BuildConfig;
+
 import org.junit.Test;
 
 public class OneStepPrimaryHomePolicyTest {
@@ -14,7 +16,7 @@ public class OneStepPrimaryHomePolicyTest {
                 true,
                 Intent.ACTION_MAIN,
                 true,
-                "com.hyper.onestep",
+                BuildConfig.APPLICATION_ID,
                 "com.example.launcher",
                 "OneStepSlot-0/P100/G1"));
     }
@@ -25,7 +27,7 @@ public class OneStepPrimaryHomePolicyTest {
                 false,
                 Intent.ACTION_MAIN,
                 true,
-                "com.hyper.onestep",
+                BuildConfig.APPLICATION_ID,
                 "com.example.launcher",
                 "OneStepSlot-0/P100/G1"));
         assertFalse(OneStepPrimaryHomePolicy.shouldCreateWorkspace(
@@ -43,14 +45,14 @@ public class OneStepPrimaryHomePolicyTest {
                 true,
                 Intent.ACTION_MAIN,
                 false,
-                "com.hyper.onestep",
+                BuildConfig.APPLICATION_ID,
                 "com.example.launcher",
                 "OneStepSlot-0/P100/G1"));
         assertFalse(OneStepPrimaryHomePolicy.shouldCreateWorkspace(
                 true,
                 Intent.ACTION_MAIN,
                 true,
-                "com.hyper.onestep",
+                BuildConfig.APPLICATION_ID,
                 "com.example.launcher",
                 "Built-in Screen"));
     }

@@ -15,7 +15,7 @@
 
 ## 安装
 
-1. 安装 VanStep APK（`com.hyper.onestep`）。
+1. 安装 VanStep APK（`io.github.laobilaxi233.vanstep`）。授予root权限，文件读取权限，应用列表权限。
 2. 在 LSPosed 管理器中启用 VanStep，勾选「系统框架」。MIUI 和 HyperOS 用户还要勾选「系统桌面」（`com.miui.home`），以加载桌面的手势适配。
 3. 首次启用后，等作用域内的进程加载模块。打开一个应用，从左上角或右上角朝屏幕中间斜着往下滑，试试看。
 
@@ -71,7 +71,7 @@ APK 开启了 API 102 自动热重载。支持该功能的框架可以把更新�
 当 VanStep 的界面实例还在运行时，可以用 `ACTION_ON_ONE_STEP` 打开工作台。旧脚本用的 `ACTION_TOGGLE_ONE_STEP` 也能用。工作台已经打开时，重复发送会留在当前工作台。
 
 ```sh
-su -c 'am broadcast -a com.hyper.sidebar.ACTION_ON_ONE_STEP'
+su -c 'am broadcast -a com.hyper.sidebar.ACTION_ON_ONE_STEP -p io.github.laobilaxi233.vanstep'
 ```
 
 ## 致谢

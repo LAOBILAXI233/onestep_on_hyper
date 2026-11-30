@@ -2,7 +2,7 @@
 <resources>
     <string-array name="xposed_scope" translatable="false">
         <item>android</item>
-        <item>com.hyper.onestep</item>
+        <item>io.github.laobilaxi233.vanstep</item>
         <item>com.android.settings</item>
         <item>com.android.systemui</item>
         <item>com.miui.home</item>

@@ -9,7 +9,7 @@ import androidx.core.content.ContextCompat;
 
 /** Task changes are hints. The workspace still reads its own snapshot when it resumes. */
 public final class WorkspaceTaskChanges extends BroadcastReceiver {
-    public static final String ACTION = "com.hyper.onestep.action.SYSTEM_TASKS_CHANGED";
+    public static final String ACTION = WorkspaceWindowProtocol.APP + ".action.SYSTEM_TASKS_CHANGED";
     private final Runnable onChanged;
     private boolean registered;
     private boolean received;

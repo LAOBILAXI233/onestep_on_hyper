@@ -2,10 +2,12 @@ package com.hyper.onestep.hook;
 
 import android.content.Intent;
 
+import com.hyper.onestep.BuildConfig;
+
 public final class OneStepPrimaryHomePolicy {
     public static final String EXTRA_EMBEDDED_PRIMARY_HOME =
             "com.hyper.onestep.extra.EMBEDDED_PRIMARY_HOME";
-    static final String ONE_STEP_PACKAGE = "com.hyper.onestep";
+    static final String ONE_STEP_PACKAGE = BuildConfig.APPLICATION_ID;
     static final String DISPLAY_NAME_PREFIX = "OneStepSlot-";
 
     private OneStepPrimaryHomePolicy() {

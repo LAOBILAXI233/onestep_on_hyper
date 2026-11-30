@@ -9,14 +9,15 @@ import android.os.Build;
 import android.text.TextUtils;
 import android.widget.Toast;
 
+import com.hyper.onestep.BuildConfig;
 import com.hyper.onestep.MainActivity;
 
 public final class HyperDragEntryReceiver extends BroadcastReceiver {
     public static final String ACTION_HYPERDRAG_TEXT =
-            "com.hyper.onestep.action.HYPERDRAG_TEXT";
+            BuildConfig.APPLICATION_ID + ".action.HYPERDRAG_TEXT";
 
     private static final String SENDER_PORTAL = "com.miui.contentextension";
-    private static final String SENDER_SELF = "com.hyper.onestep";
+    private static final String SENDER_SELF = BuildConfig.APPLICATION_ID;
 
     @Override
     public void onReceive(Context context, Intent intent) {

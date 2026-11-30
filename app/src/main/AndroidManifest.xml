@@ -7,9 +7,9 @@
 
 
     <uses-permission android:name="android.permission.REORDER_TASKS" />
-    <uses-permission android:name="com.hyper.onestep.permission.REQUEST_WORKSPACE_COMMANDS" />
+    <uses-permission android:name="${applicationId}.permission.REQUEST_WORKSPACE_COMMANDS" />
     <permission
-        android:name="com.hyper.onestep.permission.REQUEST_WORKSPACE_COMMANDS"
+        android:name="${applicationId}.permission.REQUEST_WORKSPACE_COMMANDS"
         android:protectionLevel="signature" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <!-- 使用频率排序的数据源：系统聚合使用统计（appops GET_USAGE_STATS 需配合声明）。 -->
@@ -24,7 +24,7 @@
     <uses-permission android:name="android.permission.START_ACTIVITIES_FROM_BACKGROUND" tools:ignore="ProtectedPermissions" />
     <!-- Gates the OneStep mode broadcast receiver; shell/root bypass it. -->
     <permission
-        android:name="com.hyper.onestep.permission.CONTROL_ONE_STEP"
+        android:name="${applicationId}.permission.CONTROL_ONE_STEP"
         android:protectionLevel="signature" />
     <uses-permission android:name="android.permission.ADD_TRUSTED_DISPLAY" tools:ignore="ProtectedPermissions" />
     <uses-permission android:name="android.permission.MEDIA_CONTENT_CONTROL" tools:ignore="ProtectedPermissions" />
@@ -90,7 +90,7 @@
             android:launchMode="singleTask"
             android:alwaysRetainTaskState="true"
             android:canDisplayOnRemoteDevices="false"
-            android:taskAffinity="com.hyper.onestep.workspace"
+            android:taskAffinity="${applicationId}.workspace"
             android:theme="@style/Theme.VanStep.Workspace"
             android:excludeFromRecents="true"
             android:resizeableActivity="true"
@@ -182,7 +182,7 @@
         <!-- Image staging for the portal process; URIs use unguessable UUID tokens. -->
         <provider
             android:name="com.leaf.hyperdragshare.codex.ShareImageProvider"
-            android:authorities="com.hyper.onestep.dragshare"
+            android:authorities="${applicationId}.dragshare"
             android:exported="true"
             android:grantUriPermissions="true"
             tools:ignore="ExportedContentProvider" />
@@ -191,7 +191,7 @@
             android:name=".dragshare.HyperDragEntryReceiver"
             android:exported="true">
             <intent-filter>
-                <action android:name="com.hyper.onestep.action.HYPERDRAG_TEXT" />
+                <action android:name="${applicationId}.action.HYPERDRAG_TEXT" />
             </intent-filter>
         </receiver>
 
@@ -199,7 +199,7 @@
         <receiver
             android:name=".receiver.OneStepModeReceiver"
             android:exported="true"
-            android:permission="com.hyper.onestep.permission.CONTROL_ONE_STEP">
+            android:permission="${applicationId}.permission.CONTROL_ONE_STEP">
             <intent-filter>
                 <action android:name="com.hyper.sidebar.ACTION_ON_ONE_STEP" />
                 <action android:name="com.hyper.sidebar.ACTION_OFF_ONE_STEP" />

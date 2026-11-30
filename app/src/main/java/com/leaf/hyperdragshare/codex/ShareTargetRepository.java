@@ -9,6 +9,8 @@ import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.graphics.drawable.Drawable;
 
+import com.hyper.onestep.BuildConfig;
+
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -17,7 +19,7 @@ import java.util.Map;
 import java.util.Set;
 
 final class ShareTargetRepository {
-    private static final String MODULE_PACKAGE = "com.hyper.onestep";
+    private static final String MODULE_PACKAGE = BuildConfig.APPLICATION_ID;
     static final int BUILT_IN_ACTION_TILE_COLOR = 0xFF3482FF;
 
     private ShareTargetRepository() {}

@@ -41,7 +41,9 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
+import com.hyper.onestep.BuildConfig;
 import com.hyper.onestep.dragshare.HyperDragDropBridge;
+import com.hyper.onestep.dragshare.HyperDragEntryReceiver;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -1780,8 +1782,8 @@ final class DragShareController {
             return;
         }
         try {
-            Intent intent = new Intent("com.hyper.onestep.action.HYPERDRAG_TEXT");
-            intent.setPackage("com.hyper.onestep");
+            Intent intent = new Intent(HyperDragEntryReceiver.ACTION_HYPERDRAG_TEXT);
+            intent.setPackage(BuildConfig.APPLICATION_ID);
             intent.putExtra(Intent.EXTRA_TEXT, text);
             context.sendBroadcast(intent);
             log("sent captured text to onestep");

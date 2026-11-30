@@ -32,8 +32,6 @@ public final class DragShareSettings {
     public static final int LOG_DESTINATION_FILE = 1;
     public static final int DEFAULT_LOG_DESTINATION = LOG_DESTINATION_SYSTEM;
 
-    private static final String SETTINGS_URI_VALUE = "content://com.hyper.onestep.dragshare/settings";
-
     public static final int STYLE_SIMPLE = 0;
 
     public static final int STYLE_PORTAL = 1;
@@ -1183,7 +1181,7 @@ public final class DragShareSettings {
     }
 
     static Uri settingsUri() {
-        return Uri.parse(SETTINGS_URI_VALUE);
+        return Uri.withAppendedPath(ImageStagingClient.BASE_URI, "settings");
     }
 
     private static Set<String> migrateLegacyCopyTargetVisibility(

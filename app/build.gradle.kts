@@ -42,7 +42,7 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.hyper.onestep"
+        applicationId = "io.github.laobilaxi233.vanstep"
         minSdk = 29
         targetSdk = 36
         maxSdk = 37

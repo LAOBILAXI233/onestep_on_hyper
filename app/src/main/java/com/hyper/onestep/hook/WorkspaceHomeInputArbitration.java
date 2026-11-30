@@ -19,6 +19,7 @@ import android.view.MotionEvent;
 import com.hyper.onestep.WorkspaceLaunch;
 import com.hyper.onestep.feature.logging.HookDiagnostics;
 import com.hyper.onestep.feature.logging.WorkspaceDiagnostics;
+import com.hyper.onestep.feature.tasks.WorkspaceWindowProtocol;
 import com.hyper.onestep.ui.gesture.WorkspaceCornerGesture;
 
 import java.lang.reflect.Field;
@@ -166,7 +167,7 @@ final class WorkspaceHomeInputArbitration {
                 PackageManager.MATCH_DEFAULT_ONLY);
         if (home == null || home.activityInfo == null || home.activityInfo.applicationInfo == null
                 || "android".equals(home.activityInfo.packageName)
-                || "com.hyper.onestep".equals(home.activityInfo.packageName)) return -1;
+                || WorkspaceWindowProtocol.APP.equals(home.activityInfo.packageName)) return -1;
         return home.activityInfo.applicationInfo.uid;
     }
 

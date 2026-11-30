@@ -14,6 +14,7 @@ import android.os.IBinder;
 import android.os.IInterface;
 import android.os.RemoteException;
 
+import com.hyper.onestep.feature.tasks.WorkspaceWindowProtocol;
 import com.leaf.hyperdragshare.codex.HyperDragCapture;
 
 import java.lang.reflect.Constructor;
@@ -47,7 +48,7 @@ final class WorkspaceContentCapture {
     private WorkspaceContentCapture() {}
 
     static boolean isTextPanel(ComponentName component) {
-        return component != null && "com.hyper.onestep".equals(component.getPackageName())
+        return component != null && WorkspaceWindowProtocol.APP.equals(component.getPackageName())
                 && "com.leaf.hyperdragshare.codex.TextSegmentationActivity".equals(component.getClassName());
     }
 

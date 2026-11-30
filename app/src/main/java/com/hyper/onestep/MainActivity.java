@@ -6302,7 +6302,7 @@ public class MainActivity extends Activity {
             
             
             ShellCommandResult result = runMainPrivilegedCommand(
-                    "appops set --user 0 com.hyper.onestep GET_USAGE_STATS allow",
+                    "appops set --user 0 " + BuildConfig.APPLICATION_ID + " GET_USAGE_STATS allow",
                     "grant usage stats access for app frequency sort", true);
             boolean granted = result != null && result.isSuccess();
             if (granted) {

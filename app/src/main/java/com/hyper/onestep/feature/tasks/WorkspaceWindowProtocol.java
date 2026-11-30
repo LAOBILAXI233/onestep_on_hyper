@@ -1,7 +1,9 @@
 package com.hyper.onestep.feature.tasks;
 
+import com.hyper.onestep.BuildConfig;
+
 public final class WorkspaceWindowProtocol {
-    public static final String APP = "com.hyper.onestep";
+    public static final String APP = BuildConfig.APPLICATION_ID;
     public static final String HOME = "com.miui.home";
     public static final String TASK_STATE_AUTHORITY = APP + ".workspace.tasks";
     public static final String OWNS_BOTTOM_GESTURE = "ownsBottomGesture";

@@ -8,6 +8,7 @@ import android.os.Build;
 import android.provider.Settings;
 
 import com.hyper.onestep.feature.embedding.WorkspaceHostedTaskProvider;
+import com.hyper.onestep.feature.tasks.WorkspaceWindowProtocol;
 
 import java.util.Collections;
 import java.util.HashSet;
@@ -16,7 +17,8 @@ import java.util.TreeSet;
 
 /** The settings app requests edits. The authenticated workspace receiver persists them. */
 public final class WorkspaceGestureBlacklist {
-    public static final String UPDATE = "com.hyper.onestep.action.UPDATE_GESTURE_BLACKLIST";
+    public static final String UPDATE =
+            WorkspaceWindowProtocol.APP + ".action.UPDATE_GESTURE_BLACKLIST";
     private static final String KEY = "vanstep_gesture_blacklist";
     private static final String PACKAGE = "packageName";
     private static final String BLOCKED = "blocked";

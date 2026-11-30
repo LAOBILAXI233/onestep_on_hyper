@@ -15,6 +15,8 @@ import android.text.TextUtils;
 import android.util.Log;
 import android.util.Size;
 
+import com.hyper.onestep.BuildConfig;
+
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
@@ -32,7 +34,7 @@ import java.util.concurrent.Executor;
 
 public final class ImageDragBridgeClient {
     private static final String TAG = "VanStep-ImageBridge";
-    private static final String ONE_STEP_PACKAGE = "com.hyper.onestep";
+    private static final String ONE_STEP_PACKAGE = BuildConfig.APPLICATION_ID;
     private static final String SERVICE_CLASS =
             "com.hyper.onestep.feature.drag.ImageDragBridgeService";
     private static final Object QQ_ORIGINAL_CANDIDATE_LOCK = new Object();

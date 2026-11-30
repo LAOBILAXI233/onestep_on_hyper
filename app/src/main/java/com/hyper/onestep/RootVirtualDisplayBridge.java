@@ -350,7 +350,7 @@ public final class RootVirtualDisplayBridge extends Binder {
                     "--user", "0",
                     "--display", String.valueOf(displayId),
                     "-a", "android.intent.action.MAIN",
-                    "-n", "com.hyper.onestep/.DisplayAccessActivity",
+                    "-n", BuildConfig.APPLICATION_ID + "/com.hyper.onestep.DisplayAccessActivity",
                     "-f", String.valueOf(0x10010000))
                     .redirectErrorStream(true)
                     .start();
@@ -591,7 +591,7 @@ public final class RootVirtualDisplayBridge extends Binder {
     boolean routeCrossAppLaunch(int sourceDisplayId, String sourcePackage,
                                 Intent intent, String targetPackage) {
         if (intent == null || targetPackage == null || targetPackage.isEmpty()
-                || "com.hyper.onestep".equals(targetPackage)) {
+                || BuildConfig.APPLICATION_ID.equals(targetPackage)) {
             return false;
         }
         boolean knownDisplay = false;

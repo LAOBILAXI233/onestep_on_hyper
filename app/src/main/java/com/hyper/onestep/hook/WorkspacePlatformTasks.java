@@ -49,7 +49,7 @@ import java.util.function.Predicate;
  */
 final class WorkspacePlatformTasks {
     private static final ComponentName HOST =
-            new ComponentName("com.hyper.onestep", "com.hyper.onestep.MainActivity");
+            new ComponentName(WorkspaceWindowProtocol.APP, "com.hyper.onestep.MainActivity");
     private static final int ATTACHED_TASKS_ONLY = 0;
     private static final int RESTORE_RECENT_TASK = 2;
     private static final int FULLSCREEN = 1;
@@ -839,7 +839,7 @@ final class WorkspacePlatformTasks {
         if (component == null) return null;
         boolean panel = WorkspaceContentCapture.isTextPanel(component);
         if (!panel) {
-            if ("com.hyper.onestep".equals(component.getPackageName())
+            if (WorkspaceWindowProtocol.APP.equals(component.getPackageName())
                     || windowSecure == null || !allowsContentSnapshot(activity)) return null;
             Predicate<Object> protectedWindow = window -> {
                 WindowManager.LayoutParams attrs = (WindowManager.LayoutParams) read(windowAttributes, window);

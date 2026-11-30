@@ -5,6 +5,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.util.Log;
 
+import com.hyper.onestep.BuildConfig;
 import com.hyper.onestep.MainActivity;
 
 /**
@@ -26,7 +27,7 @@ public class OneStepModeReceiver extends BroadcastReceiver {
             "com.hyper.sidebar.ACTION_TOGGLE_ONE_STEP";
 
     public static final String PERMISSION_CONTROL_ONE_STEP =
-            "com.hyper.onestep.permission.CONTROL_ONE_STEP";
+            BuildConfig.APPLICATION_ID + ".permission.CONTROL_ONE_STEP";
 
     private static final String TAG = "OneStepModeReceiver";
 

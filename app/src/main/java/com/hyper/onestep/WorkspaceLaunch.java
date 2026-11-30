@@ -16,14 +16,14 @@ public final class WorkspaceLaunch {
     public static final int NO_SIDE = -1;
     public static final int LEFT = 0;
     public static final int RIGHT = 1;
-    private static final String DESKTOP_ACTION = "com.hyper.onestep.action.OPEN_FROM_HOME";
-    private static final String ICON_ACTION = "com.hyper.onestep.action.OPEN_EMPTY_WORKSPACE";
-    private static final String GESTURE_ACTION = "com.hyper.onestep.action.OPEN_WORKSPACE";
+    private static final String DESKTOP_ACTION = BuildConfig.APPLICATION_ID + ".action.OPEN_FROM_HOME";
+    private static final String ICON_ACTION = BuildConfig.APPLICATION_ID + ".action.OPEN_EMPTY_WORKSPACE";
+    private static final String GESTURE_ACTION = BuildConfig.APPLICATION_ID + ".action.OPEN_WORKSPACE";
     private static final String SIDE = "com.hyper.onestep.extra.WORKSPACE_SIDE";
     private static final String FOREGROUND_TASK = "com.hyper.onestep.extra.FOREGROUND_TASK";
     private static final long MAX_CAPTURE_AGE_MS = 10_000L;
     private static final ComponentName COMPONENT = new ComponentName(
-            "com.hyper.onestep", "com.hyper.onestep.MainActivity");
+            BuildConfig.APPLICATION_ID, "com.hyper.onestep.MainActivity");
 
     private WorkspaceLaunch() {}
 

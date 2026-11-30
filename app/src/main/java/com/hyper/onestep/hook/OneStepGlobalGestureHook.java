@@ -17,6 +17,7 @@ import android.view.Display;
 import com.hyper.onestep.WorkspaceLaunch;
 import com.hyper.onestep.data.settings.WorkspaceActivation;
 import com.hyper.onestep.data.settings.WorkspaceGestureBlacklist;
+import com.hyper.onestep.feature.tasks.WorkspaceWindowProtocol;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -119,7 +120,7 @@ final class OneStepGlobalGestureHook {
     record EntryTarget(WorkspaceLaunch.ForegroundTask task, boolean home) {}
 
     private static final class ForegroundTaskLookup {
-        private static final String WORKSPACE_PACKAGE = "com.hyper.onestep";
+        private static final String WORKSPACE_PACKAGE = WorkspaceWindowProtocol.APP;
         private static final int MAX_TASKS = 16;
 
         private final Method getService;

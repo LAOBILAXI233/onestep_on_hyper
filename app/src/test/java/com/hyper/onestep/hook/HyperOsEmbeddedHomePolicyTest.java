@@ -3,6 +3,8 @@ package com.hyper.onestep.hook;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
+import com.hyper.onestep.BuildConfig;
+
 import org.junit.Test;
 
 public final class HyperOsEmbeddedHomePolicyTest {
@@ -51,13 +53,13 @@ public final class HyperOsEmbeddedHomePolicyTest {
     @Test
     public void usesEmbeddedOverviewOnlyWhileOneStepIsDefaultHome() {
         assertTrue(HyperOsEmbeddedHomePolicy.shouldUseEmbeddedOverviewHome(
-                "OneStepSlot-1/P6581/G1", "com.hyper.onestep"));
+                "OneStepSlot-1/P6581/G1", BuildConfig.APPLICATION_ID));
         assertFalse(HyperOsEmbeddedHomePolicy.shouldUseEmbeddedOverviewHome(
                 "OneStepSlot-1/P6581/G1", "com.miui.home"));
         assertFalse(HyperOsEmbeddedHomePolicy.shouldUseEmbeddedOverviewHome(
                 "OneStepSlot-1/P6581/G1", "com.example.launcher"));
         assertFalse(HyperOsEmbeddedHomePolicy.shouldUseEmbeddedOverviewHome(
-                "Built-in display", "com.hyper.onestep"));
+                "Built-in display", BuildConfig.APPLICATION_ID));
         assertFalse(HyperOsEmbeddedHomePolicy.shouldUseEmbeddedOverviewHome(
                 "OneStepSlot-1/P6581/G1", null));
     }

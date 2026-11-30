@@ -6,6 +6,8 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.os.ParcelFileDescriptor;
 
+import com.hyper.onestep.BuildConfig;
+
 import java.io.IOException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -18,7 +20,7 @@ final class ImageStagingClient {
         void onFailure(Throwable error);
     }
 
-    static final String AUTHORITY = "com.hyper.onestep.dragshare";
+    static final String AUTHORITY = BuildConfig.APPLICATION_ID + ".dragshare";
     static final Uri BASE_URI = Uri.parse("content://" + AUTHORITY);
     static final String METHOD_STAGE = "stage_image";
     static final String METHOD_GRANT = "grant_image";
