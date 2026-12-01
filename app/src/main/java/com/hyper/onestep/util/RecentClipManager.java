@@ -1,19 +1,30 @@
 package com.hyper.onestep.util;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.function.Consumer;
 import android.content.ClipData;
+import android.content.ClipDescription;
 import android.content.ClipboardManager;
+import android.content.ContentResolver;
 import android.content.Context;
-import com.hyper.onestep.util.CopyHistoryItem;
 import android.content.SharedPreferences;
+import android.graphics.Bitmap;
+import android.graphics.ImageDecoder;
+import android.net.Uri;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
 import android.os.Process;
-import android.os.RemoteException;
+import android.util.Size;
 import android.text.TextUtils;
+import android.webkit.MimeTypeMap;
+import androidx.core.content.FileProvider;
 import com.hyper.onestep.SidebarController;
 import com.hyper.onestep.lsp.LSPLogger;
 import org.json.JSONArray;
@@ -24,6 +35,10 @@ public class RecentClipManager extends DataManager implements IClear {
     private static final String PREFS_KEY_HISTORY = "history";
     private static final String JSON_KEY_CONTENT = "content";
     private static final String JSON_KEY_TIME = "time";
+    private static final String JSON_KEY_IMAGE = "image";
+    private static final String JSON_KEY_MIME = "mime";
+    private static final String IMAGE_DIRECTORY = "clipboard-images";
+    private static final int MAX_IMAGE_BYTES = 32 * 1024 * 1024;
     private static final int MAX_HISTORY_SIZE = 50;
     
     
@@ -46,10 +61,15 @@ public class RecentClipManager extends DataManager implements IClear {
     private final Handler mMainHandler = new Handler(Looper.getMainLooper());
     private final HandlerThread mStoreThread;
     private final Handler mStoreHandler;
+    private final File mImageDirectory;
+    private Uri mLastImageSource;
+    private long mLastImageTimestamp;
+    private long mImageGeneration;
     private RecentClipManager(Context context) {
         mContext = resolveOperationContext(context);
         mClipboard = mContext == null ? null
                 : (ClipboardManager) mContext.getSystemService(Context.CLIPBOARD_SERVICE);
+        mImageDirectory = mContext == null ? null : new File(mContext.getFilesDir(), IMAGE_DIRECTORY);
         SharedPreferences preferences = null;
         if (mContext != null) {
             try {
@@ -65,6 +85,7 @@ public class RecentClipManager extends DataManager implements IClear {
         mStoreThread.start();
         mStoreHandler = new Handler(mStoreThread.getLooper());
         restoreHistory();
+        mStoreHandler.post(this::removeOrphanedImages);
         recordPrimaryClip(false);
         registerPrimaryClipListener();
     }
@@ -122,84 +143,209 @@ public class RecentClipManager extends DataManager implements IClear {
         }
     }
     public List<CopyHistoryItem> getCopyList() {
+        pruneExpiredHistory();
         synchronized (mHistory) {
-            List<CopyHistoryItem> copy = new ArrayList<CopyHistoryItem>(mHistory.size());
-            for (CopyHistoryItem item : mHistory) {
-                copy.add(new CopyHistoryItem(item.mContent, item.mTimeStamp));
-            }
-            return copy;
+            return new ArrayList<>(mHistory);
         }
     }
     public boolean remove(CopyHistoryItem item) {
-        if (item == null || TextUtils.isEmpty(item.mContent)) {
-            return false;
-        }
-        boolean removed = false;
+        if (item == null) return false;
         synchronized (mHistory) {
-            for (int i = 0; i < mHistory.size(); i++) {
-                CopyHistoryItem candidate = mHistory.get(i);
-                if (TextUtils.equals(candidate.mContent, item.mContent)
-                        && candidate.mTimeStamp == item.mTimeStamp) {
-                    mHistory.remove(i);
-                    removed = true;
-                    persistHistoryLocked();
-                    break;
-                }
-            }
+            if (!mHistory.remove(item)) return false;
+            persistHistoryLocked();
+            deleteImage(item);
         }
-        if (!removed) {
-            notifyListenersOnMainThread();
-            return false;
-        }
-        CharSequence currentText = getPrimaryText();
-        if (currentText != null && TextUtils.equals(currentText, item.mContent)) {
+        if (item.sameContent(getPrimaryItem())) {
             clearSystemPrimaryClip("remove");
         }
         notifyListenersOnMainThread();
         return true;
     }
-    private boolean recordPrimaryClip(boolean updateTimestamp) {
-        CharSequence currentText = getPrimaryText();
-        if (TextUtils.isEmpty(currentText)) {
-            return false;
+    private void recordPrimaryClip(boolean updateTimestamp) {
+        CopyHistoryItem item = getPrimaryItem();
+        if (item == null) return;
+        if (item.isImage()) {
+            recordImage(item, updateTimestamp);
+            return;
         }
-        String content = currentText.toString();
+        recordItem(item, updateTimestamp);
+    }
+
+    private void recordItem(CopyHistoryItem item, boolean updateTimestamp) {
         synchronized (mHistory) {
-            long timestamp = System.currentTimeMillis();
+            long timestamp = item.mTimeStamp;
             for (int i = mHistory.size() - 1; i >= 0; i--) {
-                if (TextUtils.equals(mHistory.get(i).mContent, content)) {
-                    if (!updateTimestamp && mHistory.get(i).mTimeStamp > 0L) {
-                        timestamp = mHistory.get(i).mTimeStamp;
-                    }
+                CopyHistoryItem previous = mHistory.get(i);
+                if (item.sameContent(previous)) {
+                    if (!updateTimestamp) timestamp = previous.mTimeStamp;
                     mHistory.remove(i);
                 }
             }
-            mHistory.add(0, new CopyHistoryItem(content, timestamp));
-            while (mHistory.size() > MAX_HISTORY_SIZE) {
-                mHistory.remove(mHistory.size() - 1);
+            CopyHistoryItem entry = item.isImage()
+                    ? new CopyHistoryItem(item.imageUri, item.imageMimeType, timestamp)
+                    : new CopyHistoryItem(item.mContent, timestamp);
+            int index = 0;
+            while (index < mHistory.size() && mHistory.get(index).mTimeStamp > timestamp) {
+                index++;
+            }
+            mHistory.add(index, entry);
+            if (mHistory.size() > MAX_HISTORY_SIZE) {
+                deleteImage(mHistory.remove(mHistory.size() - 1));
             }
             persistHistoryLocked();
         }
-        return true;
     }
-    private CharSequence getPrimaryText() {
+
+    private CopyHistoryItem getPrimaryItem() {
         if (mClipboard == null) {
             return null;
         }
         try {
-            if (!mClipboard.hasPrimaryClip()) {
-                return null;
-            }
             ClipData clipData = mClipboard.getPrimaryClip();
             if (clipData == null || clipData.getItemCount() == 0) {
                 return null;
             }
             ClipData.Item item = clipData.getItemAt(0);
-            return item == null ? null : item.getText();
+            ClipDescription description = clipData.getDescription();
+            String[] imageTypes = description.filterMimeTypes("image/*");
+            Uri uri = item.getUri();
+            if (imageTypes != null && imageTypes.length > 0 && uri != null
+                    && ContentResolver.SCHEME_CONTENT.equals(uri.getScheme())) {
+                if (description.getExtras() != null
+                        && description.getExtras().getBoolean("android.content.extra.IS_SENSITIVE")) {
+                    return null;
+                }
+                long timestamp = description.getTimestamp();
+                return new CopyHistoryItem(uri, imageTypes[0],
+                        timestamp > 0L ? timestamp : System.currentTimeMillis());
+            }
+            CharSequence text = item.getText();
+            return TextUtils.isEmpty(text) ? null
+                    : new CopyHistoryItem(text.toString(), System.currentTimeMillis());
         } catch (Throwable t) {
             LSPLogger.e("RecentClipManager: read primary clip failed", t);
             return null;
         }
+    }
+
+    public void copyImage(Uri uri, String mimeType) {
+        if (mClipboard == null) throw new IllegalStateException("Clipboard is unavailable");
+        File stored = imageFile(uri);
+        if (stored != null && !stored.isFile()) throw new IllegalStateException("Clipboard image is unavailable");
+        mClipboard.setPrimaryClip(new ClipData("clipboard-image", new String[]{mimeType},
+                new ClipData.Item(uri)));
+        // Android can limit clipboard reads when the app in a slot has focus.
+        recordImage(new CopyHistoryItem(uri, mimeType, System.currentTimeMillis()), true);
+        notifyListenersOnMainThread();
+    }
+
+    private void recordImage(CopyHistoryItem item, boolean updateTimestamp) {
+        File stored = imageFile(item.imageUri);
+        if (stored != null) {
+            if (stored.isFile()) recordItem(item, updateTimestamp);
+            return;
+        }
+        final long generation;
+        synchronized (mHistory) {
+            if (item.imageUri.equals(mLastImageSource)
+                    && Math.abs(item.mTimeStamp - mLastImageTimestamp) < 1000L) return;
+            mLastImageSource = item.imageUri;
+            mLastImageTimestamp = item.mTimeStamp;
+            generation = mImageGeneration;
+        }
+        mStoreHandler.post(() -> storeImage(item, generation));
+    }
+
+    private void storeImage(CopyHistoryItem item, long generation) {
+        File file = null;
+        try {
+            if (!mImageDirectory.isDirectory() && !mImageDirectory.mkdirs()) {
+                throw new IOException("Cannot create clipboard image directory");
+            }
+            String extension = MimeTypeMap.getSingleton().getExtensionFromMimeType(item.imageMimeType);
+            file = File.createTempFile("clip-", extension == null ? ".img" : "." + extension,
+                    mImageDirectory);
+            try (InputStream input = mContext.getContentResolver().openInputStream(item.imageUri);
+                 FileOutputStream output = new FileOutputStream(file)) {
+                if (input == null) throw new IOException("Clipboard image is unavailable");
+                byte[] buffer = new byte[64 * 1024];
+                int total = 0;
+                int read;
+                while ((read = input.read(buffer)) != -1) {
+                    total += read;
+                    if (total > MAX_IMAGE_BYTES) throw new IOException("Clipboard image is too large");
+                    output.write(buffer, 0, read);
+                }
+                if (total == 0) throw new IOException("Clipboard image is empty");
+            }
+            Uri uri = FileProvider.getUriForFile(mContext, mContext.getPackageName() + ".drag-files", file);
+            synchronized (mHistory) {
+                if (generation != mImageGeneration) return;
+                recordItem(new CopyHistoryItem(uri, item.imageMimeType, item.mTimeStamp), true);
+            }
+            file = null;
+            notifyListenersOnMainThread();
+        } catch (IOException | RuntimeException error) {
+            LSPLogger.w("RecentClipManager: clipboard image unavailable (" + error.getClass().getSimpleName() + ")");
+            synchronized (mHistory) {
+                if (item.imageUri.equals(mLastImageSource) && item.mTimeStamp == mLastImageTimestamp) {
+                    mLastImageSource = null;
+                }
+            }
+        } finally {
+            if (file != null) file.delete();
+        }
+    }
+
+    private File imageFile(Uri uri) {
+        if (mImageDirectory == null || uri == null
+                || !ContentResolver.SCHEME_CONTENT.equals(uri.getScheme())
+                || !(mContext.getPackageName() + ".drag-files").equals(uri.getAuthority())) return null;
+        List<String> path = uri.getPathSegments();
+        if (path.size() != 3 || !"internal_files".equals(path.get(0))
+                || !IMAGE_DIRECTORY.equals(path.get(1))
+                || !path.get(2).matches("clip-[0-9]+\\.[A-Za-z0-9]+")) return null;
+        return new File(mImageDirectory, path.get(2));
+    }
+
+    private void deleteImage(CopyHistoryItem item) {
+        File file = imageFile(item.imageUri);
+        if (file != null) mStoreHandler.post(file::delete);
+    }
+
+    private void removeOrphanedImages() {
+        if (mImageDirectory == null) return;
+        File[] files = mImageDirectory.listFiles();
+        if (files == null) return;
+        Set<File> retained = new HashSet<>();
+        synchronized (mHistory) {
+            for (CopyHistoryItem item : mHistory) {
+                if (item.isImage()) retained.add(imageFile(item.imageUri));
+            }
+        }
+        for (File file : files) {
+            if (file.isFile() && !retained.contains(file)) file.delete();
+        }
+    }
+
+    public void loadImageThumbnail(CopyHistoryItem item, int size, Consumer<Bitmap> callback) {
+        File file = imageFile(item.imageUri);
+        if (file == null) return;
+        mStoreHandler.post(() -> {
+            try {
+                Bitmap thumbnail = ImageDecoder.decodeBitmap(ImageDecoder.createSource(file),
+                        (decoder, info, source) -> {
+                            Size bounds = info.getSize();
+                            float scale = Math.min(1f, (float) size
+                                    / Math.max(bounds.getWidth(), bounds.getHeight()));
+                            decoder.setTargetSize(Math.max(1, Math.round(bounds.getWidth() * scale)),
+                                    Math.max(1, Math.round(bounds.getHeight() * scale)));
+                        });
+                mMainHandler.post(() -> callback.accept(thumbnail));
+            } catch (IOException | RuntimeException error) {
+                LSPLogger.w("RecentClipManager: unable to load clipboard thumbnail");
+            }
+        });
     }
     private boolean clearSystemPrimaryClip(String source) {
         if (mClipboard == null) {
@@ -229,23 +375,31 @@ public class RecentClipManager extends DataManager implements IClear {
         }
         List<CopyHistoryItem> restored = new ArrayList<CopyHistoryItem>();
         Set<String> seen = new HashSet<String>();
+        Set<Uri> seenImages = new HashSet<>();
         try {
             JSONArray array = new JSONArray(encoded);
             int count = Math.min(array.length(), MAX_HISTORY_SIZE);
             for (int i = 0; i < count; i++) {
                 JSONObject object = array.optJSONObject(i);
-                if (object == null || object.isNull(JSON_KEY_CONTENT)) {
-                    continue;
-                }
-                String content = object.optString(JSON_KEY_CONTENT, null);
-                if (TextUtils.isEmpty(content) || !seen.add(content)) {
-                    continue;
-                }
+                if (object == null) continue;
                 long time = object.optLong(JSON_KEY_TIME, 0L);
                 if (time <= 0L) {
                     time = System.currentTimeMillis();
                 }
-                restored.add(new CopyHistoryItem(content, time));
+                String image = object.optString(JSON_KEY_IMAGE, "");
+                if (!image.isEmpty()) {
+                    Uri uri = Uri.parse(image);
+                    File file = imageFile(uri);
+                    String mime = object.optString(JSON_KEY_MIME, "");
+                    if (file != null && file.isFile() && mime.startsWith("image/") && seenImages.add(uri)) {
+                        restored.add(new CopyHistoryItem(uri, mime, time));
+                    }
+                } else {
+                    String content = object.optString(JSON_KEY_CONTENT, "");
+                    if (!content.isEmpty() && seen.add(content)) {
+                        restored.add(new CopyHistoryItem(content, time));
+                    }
+                }
             }
         } catch (Throwable t) {
             LSPLogger.e("RecentClipManager: stored history is invalid ("
@@ -267,7 +421,7 @@ public class RecentClipManager extends DataManager implements IClear {
             for (int i = mHistory.size() - 1; i >= 0; i--) {
                 if (mHistory.get(i).mTimeStamp > 0L
                         && mHistory.get(i).mTimeStamp < cutoff) {
-                    mHistory.remove(i);
+                    deleteImage(mHistory.remove(i));
                     changed = true;
                 }
             }
@@ -287,7 +441,12 @@ public class RecentClipManager extends DataManager implements IClear {
             JSONArray array = new JSONArray();
             for (CopyHistoryItem item : mHistory) {
                 JSONObject object = new JSONObject();
-                object.put(JSON_KEY_CONTENT, item.mContent);
+                if (item.isImage()) {
+                    object.put(JSON_KEY_IMAGE, item.imageUri.toString());
+                    object.put(JSON_KEY_MIME, item.imageMimeType);
+                } else {
+                    object.put(JSON_KEY_CONTENT, item.mContent);
+                }
                 object.put(JSON_KEY_TIME, item.mTimeStamp);
                 array.put(object);
             }
@@ -328,6 +487,9 @@ public class RecentClipManager extends DataManager implements IClear {
     @Override
     public void clear() {
         synchronized (mHistory) {
+            mImageGeneration++;
+            mLastImageSource = null;
+            for (CopyHistoryItem item : mHistory) deleteImage(item);
             mHistory.clear();
             persistHistoryLocked();
         }

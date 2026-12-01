@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <dimen name="clipboard_text_row_height">51dp</dimen>
+    <dimen name="clipboard_image_row_height">128dp</dimen>
     <dimen name="multitask_top_height">213.3dp</dimen>
     <dimen name="multitask_app_item_width">54dp</dimen>
     <dimen name="multitask_app_icon_size">38dp</dimen>

@@ -1404,8 +1404,8 @@ final class WorkspaceSystemTaskEngine extends BroadcastReceiver {
         synchronized (platform.lock) { return platform.isTextPanelFocused(); }
     }
 
-    boolean isInputMethodTouch(float x, float y) {
-        synchronized (platform.lock) { return platform.isInputMethodTouch(x, y); }
+    String systemTouchOwnerAt(float x, float y) {
+        synchronized (platform.lock) { return platform.systemTouchOwnerAt(x, y); }
     }
 
     boolean isWorkspaceActiveForHyperDrag() {
@@ -1422,7 +1422,7 @@ final class WorkspaceSystemTaskEngine extends BroadcastReceiver {
         int currentUser = (int) ActivityManager.class.getMethod("getCurrentUser").invoke(null);
         if (currentUser != 0) return null;
         synchronized (platform.lock) {
-            if (platform.isInputMethodTouch(x, y)) return null;
+            if (platform.systemTouchOwnerAt(x, y) != null) return null;
             WorkspaceContentCapture.Target foreground = platform.foregroundContent(x, y, currentUser);
             if (foreground != null && foreground.isTextPanel()) return foreground;
             WorkspaceNativeSession current = session;

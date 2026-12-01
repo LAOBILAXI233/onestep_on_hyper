@@ -48,7 +48,9 @@
     <string name="file_empty_text">文件记录为空</string>
     <string name="file_empty_hint">近期的文件将会出现在这里</string>
     <string name="clipboard_empty_text">剪贴板为空</string>
-    <string name="clipboard_empty_hint">近期复制或剪切过的文字将会出现在这里</string>
+    <string name="clipboard_empty_hint">最近复制的文字和图片会出现在这里</string>
+    <string name="clipboard_image">图片</string>
+    <string name="clipboard_image_copied">图片已复制</string>
 
     <!-- pending event -->
     <string name="pending_ongoing">正在处理</string>

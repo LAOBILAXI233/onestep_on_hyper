@@ -163,6 +163,7 @@ final class WorkspaceNativeSession {
                 return rejectNavigation("edge_back", "workspace_inactive");
             }
             if (platform.isTextPanelFocused()) return rejectNavigation("edge_back", "text_panel_focused");
+            if (platform.isSharePanelFocused()) return rejectNavigation("edge_back", "share_sheet_focused");
             if (!platform.isWorkspaceTask(platform.focusedWindowTask(), host, nativeTasks())) {
                 return rejectNavigation("edge_back", "outside_workspace_focus");
             }
@@ -1381,6 +1382,7 @@ final class WorkspaceNativeSession {
                     if (closed || closing || !navigationActive || returning != null || allWindowsTouch
                             || animating || overview != null || homeRecents != null || interactive != expected
                             || !isVisibleTask(expected) || platform.isTextPanelFocused()
+                            || platform.isSharePanelFocused()
                             || platform.focusedWindowTask() == expected.task.container()
                             || !platform.isWorkspaceFocused(host, nativeTasks())) return;
                     platform.focus(expected.task);

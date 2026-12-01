@@ -665,7 +665,8 @@ public class MediaGlassPanel extends FrameLayout {
         List<String> previews = new ArrayList<String>(MAX_PREVIEW_ROWS);
         for (int i = 0; i < items.size() && previews.size() < MAX_PREVIEW_ROWS; i++) {
             CopyHistoryItem item = items.get(i);
-            String content = item == null ? null : item.mContent;
+            String content = item == null ? null : item.isImage()
+                    ? getResources().getString(R.string.clipboard_image) : item.mContent;
             if (!TextUtils.isEmpty(content)) previews.add(content);
         }
         return previews;

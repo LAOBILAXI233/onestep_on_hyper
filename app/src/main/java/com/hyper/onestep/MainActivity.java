@@ -5423,7 +5423,8 @@ public class MainActivity extends Activity {
 
     public boolean beginRecentMediaDrag(View source, Uri uri, String mimeType) {
         if (!legacyPanelShown || toolsTouchPointerId < 0
-                || activeRegionContentType != ContentView.ContentType.PHOTO
+                || (activeRegionContentType != ContentView.ContentType.PHOTO
+                    && activeRegionContentType != ContentView.ContentType.CLIPBOARD)
                 || !canStartHyperDragDropSession() || hyperDragDropSessionActive
                 || workspaceTaskClient == null || !workspaceTaskClient.isConnected()
                 || uri == null || !"content".equals(uri.getScheme())) {

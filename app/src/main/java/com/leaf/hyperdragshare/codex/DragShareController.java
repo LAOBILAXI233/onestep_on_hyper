@@ -43,6 +43,7 @@ import android.widget.TextView;
 
 import com.hyper.onestep.BuildConfig;
 import com.hyper.onestep.dragshare.HyperDragDropBridge;
+import com.hyper.onestep.util.RecentClipManager;
 import com.hyper.onestep.dragshare.HyperDragEntryReceiver;
 
 import java.util.ArrayList;
@@ -553,7 +554,8 @@ final class DragShareController {
                 payload.mimeType(), payload.isImage(), panelDragSession);
         if (workspaceMode) {
             HyperDragDropBridge.dragMoved(initialX, initialY);
-        } else {
+        }
+        if (!workspaceMode || !panelDragSession) {
             loadMenuTargets(session, settings);
         }
         updatePreviewPosition(initialX, initialY);
@@ -1043,12 +1045,20 @@ final class DragShareController {
         }
         lastX = x;
         lastY = y;
-        if (workspaceMode) {
-            HyperDragDropBridge.dragMoved(x, y);
-            updatePreviewPosition(x, y);
-            return;
-        }
         updatePreviewPosition(x, y);
+        if (!shareTargets.isEmpty()) {
+            updateMenuPointer(x, y);
+        }
+        if (workspaceMode) {
+            if (selectedTarget != null) {
+                HyperDragDropBridge.dragMoved(-1f, -1f);
+            } else {
+                HyperDragDropBridge.dragMoved(x, y);
+            }
+        }
+    }
+
+    private void updateMenuPointer(float x, float y) {
         updatePortalPullEffect(x, y);
         if (isCircleStyle()) {
             updateCirclePointer(x, y);
@@ -1630,14 +1640,11 @@ final class DragShareController {
             afterDeactivate.run();
         }
 
-        if (workspaceMode) {
+        if (workspaceMode && allowShare && target == null) {
             finishGestureInWorkspace(finished);
             return;
         }
-
-        
-        
-        
+        if (workspaceMode) HyperDragDropBridge.dragEnded();
         if (allowShare && target != null && finished != null) {
             if (!finished.payload.isImage()
                     || target.isSaveToLocal()
@@ -1650,7 +1657,7 @@ final class DragShareController {
         } else if (finished != null && finished.pendingTarget == null) {
             finished.cancelled = true;
         }
-        if (panelDragSession) notifySessionTeardownListener();
+        notifySessionTeardownListener();
         removeGestureViews(true);
     }
 
@@ -1796,27 +1803,20 @@ final class DragShareController {
     private void copyToClipboard(CapturedContent payload, Uri stagedImage) {
         boolean image = payload != null && payload.isImage();
         try {
-            ClipboardManager clipboard = context.getSystemService(ClipboardManager.class);
-            if (clipboard == null) {
-                throw new IllegalStateException("Clipboard service is unavailable");
-            }
-            ClipData clip;
             if (image) {
                 if (stagedImage == null) {
                     throw new IllegalArgumentException("Image URI is not ready");
                 }
-                clip = ClipData.newUri(
-                        context.getContentResolver(),
-                        "drag-share-image",
-                        stagedImage);
+                RecentClipManager.getInstance(context).copyImage(stagedImage, payload.mimeType());
             } else {
                 String text = payload == null ? null : payload.text;
                 if (text == null || text.trim().isEmpty()) {
                     throw new IllegalArgumentException("Text is empty");
                 }
-                clip = ClipData.newPlainText("drag-share-text", text);
+                ClipboardManager clipboard = context.getSystemService(ClipboardManager.class);
+                if (clipboard == null) throw new IllegalStateException("Clipboard service is unavailable");
+                clipboard.setPrimaryClip(ClipData.newPlainText("drag-share-text", text));
             }
-            clipboard.setPrimaryClip(clip);
             log("copied " + (image ? "image" : "text") + " to clipboard");
             showToast(image ? "图片已复制到剪贴板" : "文字已复制到剪贴板");
         } catch (Throwable error) {

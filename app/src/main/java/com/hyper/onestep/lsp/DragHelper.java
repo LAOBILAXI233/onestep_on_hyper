@@ -2,12 +2,13 @@ package com.hyper.onestep.lsp;
 
 import android.content.ClipData;
 import android.content.Context;
+import android.content.ContextWrapper;
 import android.net.Uri;
 import android.view.View;
 
 import androidx.core.content.FileProvider;
 
-import com.hyper.onestep.lsp.LSPLogger;
+import com.hyper.onestep.MainActivity;
 
 import java.io.File;
 
@@ -36,6 +37,15 @@ public final class DragHelper {
                 new ClipData.Item(contentUri));
         return startDrag(view, clipData,
                 View.DRAG_FLAG_GLOBAL | View.DRAG_FLAG_GLOBAL_URI_READ);
+    }
+
+    public static boolean dragPanelImage(View image, Uri uri, String mimeType) {
+        Context context = image.getContext();
+        while (context instanceof ContextWrapper wrapper && !(context instanceof MainActivity)) {
+            context = wrapper.getBaseContext();
+        }
+        return (context instanceof MainActivity activity && activity.beginRecentMediaDrag(image, uri, mimeType))
+                || dragImage(image, image.getContext(), uri, mimeType);
     }
 
     public static boolean dragImage(View view, Context context, File file, String mimeType) {

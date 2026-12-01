@@ -201,10 +201,11 @@ final class WorkspaceCornerInput implements AutoCloseable {
             gesture.cancel();
             return;
         }
-        if (engine.isInputMethodTouch(event.getRawX(), event.getRawY())) {
-            // The spy receives a copy even when the IME owns this stream.
+        String systemOwner = engine.systemTouchOwnerAt(event.getRawX(), event.getRawY());
+        if (systemOwner != null) {
+            // The monitor also sees streams addressed to system windows.
             gesture.cancel();
-            Log.d(TAG, "IME touch left with the keyboard; stream=" + downTime);
+            Log.d(TAG, "Pointer stream left with " + systemOwner + "; stream=" + downTime);
             return;
         }
         display.getRealMetrics(metrics);

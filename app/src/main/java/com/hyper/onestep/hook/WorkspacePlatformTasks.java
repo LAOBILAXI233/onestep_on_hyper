@@ -55,6 +55,9 @@ final class WorkspacePlatformTasks {
     private static final int RESTORE_RECENT_TASK = 2;
     private static final int FULLSCREEN = 1;
     private static final int PINNED = 2;
+    private static final String SYSTEM_UI = "com.android.systemui";
+    private static final int TYPE_STATUS_BAR = WindowManager.LayoutParams.FIRST_SYSTEM_WINDOW;
+    private static final int TYPE_STATUS_BAR_ADDITIONAL = WindowManager.LayoutParams.FIRST_SYSTEM_WINDOW + 41;
     private static final int HYPEROS_STATUS_BAR_TASK_LAYER = Integer.MAX_VALUE - 11;
     private static final int WORKSPACE_STATUS_BAR_LAYER = 100;
     private static final String REASON = "OneStep workspace";
@@ -74,6 +77,7 @@ final class WorkspacePlatformTasks {
     private final Method activityMainWindow;
     private final Method findWindow;
     private final Method windowVisible;
+    private final Method windowVisibleBounds;
     private final Method windowSecure;
     private final Method canCaptureSnapshot;
     private final Method shouldUseAppThemeSnapshot;
@@ -91,7 +95,8 @@ final class WorkspacePlatformTasks {
     private final Field imeContentInsets;
     private final WorkspaceImeInsets imeInsets;
     private WindowImePlacement windowImePlacement;
-    private final Region imeHitRegion = new Region();
+    private final Region windowHitRegion = new Region();
+    private final Rect visibleWindowBounds = new Rect();
     private final Method activityUid;
     private final Field activityUser;
     private final Method topActivity;
@@ -151,6 +156,7 @@ final class WorkspacePlatformTasks {
     private final Map<Object, FrameState> frames = new IdentityHashMap<>();
     private final Map<Object, SurfaceControl> sinkCrops = new WeakHashMap<>();
     private ToolsLayer promotedTools;
+    private ToolsLayer promotedSharePanel;
     private ToolsLayer promotedDropTarget;
     private ToolsLayer promotedTextPanel;
     private final Map<Object, StatusBarLayer> statusBarLayers = new IdentityHashMap<>();
@@ -258,6 +264,7 @@ final class WorkspacePlatformTasks {
         activityMainWindow = method(activities, "findMainWindow");
         findWindow = method(containers, "getWindow", Predicate.class);
         windowVisible = method(windows, "isVisible");
+        windowVisibleBounds = optionalMethod(windows, "getVisibleBounds", Rect.class);
         windowSecure = optionalMethod(windows, "isSecureLocked");
         canCaptureSnapshot = optionalMethod(activities, "canCaptureSnapshot");
         shouldUseAppThemeSnapshot = canCaptureSnapshot == null
@@ -742,8 +749,8 @@ final class WorkspacePlatformTasks {
         if (activity == null) return null;
         ComponentName component = (ComponentName) read(activityComponent, activity);
         if (HOST.equals(component)) return activity;
-        if (!WorkspaceContentCapture.isTextPanel(component)) return null;
-        // The translucent text panel is launched in the existing workspace task.
+        if (!WorkspaceContentCapture.isTextPanel(component) && !isSystemSharePanel(component)) return null;
+        // Both panels can be launched in the existing workspace task.
         Object root = call(rootActivity, container);
         return root != null && HOST.equals(read(activityComponent, root)) ? root : null;
     }
@@ -777,6 +784,49 @@ final class WorkspacePlatformTasks {
     Object touchableWindowAt(float x, float y) {
         Object display = defaultDisplay();
         return display == null || touchableWindowAt == null ? null : call(touchableWindowAt, display, x, y);
+    }
+
+    String systemTouchOwnerAt(float x, float y) {
+        if (isSystemUiOverlayTouch(x, y)) return "system_ui";
+        if (isInputMethodTouch(x, y)) return "ime";
+        return focusedSharePanelWindow() == null ? null : "share_sheet";
+    }
+
+    private boolean isSystemUiOverlayTouch(float x, float y) {
+        if (!(x >= 0f && x < Integer.MAX_VALUE && y >= 0f && y < Integer.MAX_VALUE)) return false;
+        Object display = defaultDisplay();
+        if (display == null) return false;
+        // Focus can move to a shade while mFocusedApp still names the workspace's app.
+        if (systemUiOverlayContains(read(focusedWindow, display), (int) x, (int) y)) return true;
+        if (touchableWindowAt != null) {
+            return systemUiOverlayAttributes(call(touchableWindowAt, display, x, y)) != null;
+        }
+        return call(findWindow, display, (Predicate<Object>) window ->
+                systemUiOverlayContains(window, (int) x, (int) y)) != null;
+    }
+
+    private WindowManager.LayoutParams systemUiOverlayAttributes(Object window) {
+        if (window == null) return null;
+        WindowManager.LayoutParams attrs = (WindowManager.LayoutParams) read(windowAttributes, window);
+        // The collapsed status bar is also the starting area for the entry corner gesture.
+        if (attrs == null || !SYSTEM_UI.equals(attrs.packageName)
+                || attrs.type == TYPE_STATUS_BAR || attrs.type == TYPE_STATUS_BAR_ADDITIONAL
+                || (attrs.flags & WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) != 0) return null;
+        return attrs;
+    }
+
+    private boolean systemUiOverlayContains(Object window, int x, int y) {
+        WindowManager.LayoutParams attrs = systemUiOverlayAttributes(window);
+        if (attrs == null || !(boolean) call(windowVisible, window)) return false;
+        if (windowVisibleBounds != null) {
+            call(windowVisibleBounds, window, visibleWindowBounds);
+        } else {
+            visibleWindowBounds.set((Rect) call(windowFrame, window));
+        }
+        if (!visibleWindowBounds.contains(x, y)) return false;
+        int nonModalFlags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL;
+        return (attrs.flags & nonModalFlags) == 0 || windowRegionContains(window, x, y);
     }
 
     boolean supportsWindowIme() {
@@ -938,9 +988,14 @@ final class WorkspacePlatformTasks {
         if (window == null || !(boolean) call(windowVisible, window)) return false;
         WindowManager.LayoutParams attrs = (WindowManager.LayoutParams) read(windowAttributes, window);
         if ((attrs.flags & WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) != 0) return false;
-        imeHitRegion.setEmpty();
-        call(windowTouchableRegion, window, imeHitRegion);
-        return imeHitRegion.contains(x, y);
+        return windowRegionContains(window, x, y);
+    }
+
+    private boolean windowRegionContains(Object window, int x, int y) {
+        if (windowTouchableRegion == null) return false;
+        windowHitRegion.setEmpty();
+        call(windowTouchableRegion, window, windowHitRegion);
+        return windowHitRegion.contains(x, y);
     }
 
     boolean isTextPanelFocused() {
@@ -1037,6 +1092,34 @@ final class WorkspacePlatformTasks {
         return window != null && (boolean) call(windowVisible, window) ? window : null;
     }
 
+    private static boolean isSystemSharePanel(ComponentName component) {
+        if (component == null) return false;
+        String packageName = component.getPackageName();
+        String className = component.getClassName();
+        return switch (packageName) {
+            case "com.android.intentresolver", "com.google.android.intentresolver" ->
+                    className.endsWith(".ChooserActivity") || className.endsWith(".ResolverActivity");
+            case "android" -> className.equals("com.android.internal.app.ChooserActivity")
+                    || className.equals("com.android.internal.app.ResolverActivity");
+            case "com.miui.securitycenter" -> className.equals("com.miui.zman.ui.ShareActivity");
+            default -> false;
+        };
+    }
+
+    boolean isSharePanelFocused() {
+        return focusedSharePanelWindow() != null;
+    }
+
+    private Object focusedSharePanelWindow() {
+        Object display = defaultDisplay();
+        Object activity = display == null ? null : read(focusedApp, display);
+        if (activity == null || !isSystemSharePanel((ComponentName) read(activityComponent, activity))) {
+            return null;
+        }
+        Object window = call(activityMainWindow, activity);
+        return window != null && (boolean) call(windowVisible, window) ? window : null;
+    }
+
     void stageWorkspaceWindows(Object task, int hostTaskId, int layer) {
         if (taskLayers == null || task != lookup(hostTaskId) || !onDefaultDisplay(task)) return;
         SurfaceControl anchor = call(surface, call(getRootTask, task));
@@ -1047,6 +1130,8 @@ final class WorkspacePlatformTasks {
                 anchor, layer + 1, promotedDropTarget);
         promotedTextPanel = stageWorkspaceWindow(workspaceTextPanelWindow(task),
                 anchor, layer + 2, promotedTextPanel);
+        promotedSharePanel = stageWorkspaceWindow(focusedSharePanelWindow(),
+                anchor, layer + 3, promotedSharePanel);
     }
 
     private ToolsLayer stageWorkspaceWindow(Object window, SurfaceControl anchor, int layer, ToolsLayer previous) {
@@ -1067,9 +1152,11 @@ final class WorkspacePlatformTasks {
         restoreWorkspaceWindow(promotedTools);
         restoreWorkspaceWindow(promotedDropTarget);
         restoreWorkspaceWindow(promotedTextPanel);
+        restoreWorkspaceWindow(promotedSharePanel);
         promotedTools = null;
         promotedDropTarget = null;
         promotedTextPanel = null;
+        promotedSharePanel = null;
     }
 
     private void restoreWorkspaceWindow(ToolsLayer previous) {

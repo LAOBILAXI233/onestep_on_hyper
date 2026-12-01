@@ -11,8 +11,9 @@
         android:textColor="@color/content_view_interval_time_color"
         android:paddingLeft="15dp"/>
     <com.hyper.onestep.view.ListItemFrameLayout
+        android:id="@+id/clipboard_item_frame"
         android:layout_width="match_parent"
-        android:layout_height="51dp">
+        android:layout_height="@dimen/clipboard_text_row_height">
         <FrameLayout
             android:id="@+id/clipboard_delete_underlay"
             android:layout_width="match_parent"
@@ -47,6 +48,16 @@
             android:foreground="?android:attr/selectableItemBackground"
             android:orientation="horizontal"
             android:paddingLeft="15dp">
+            <ImageView
+                android:id="@+id/clipboard_image"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_gravity="center_vertical"
+                android:layout_weight="1"
+                android:paddingVertical="8dp"
+                android:importantForAccessibility="no"
+                android:scaleType="fitCenter"
+                android:visibility="gone"/>
             <TextView
                 android:id="@+id/text"
                 android:layout_width="0dp"

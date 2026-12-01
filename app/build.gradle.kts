@@ -73,6 +73,10 @@ android {
         buildConfig = true
         aidl = true
     }
+    packaging {
+        // Compress DEX entries in the APK without shrinking or renaming runtime entry points.
+        dex.useLegacyPackaging = true
+    }
     lint {
         baseline = file("lint-baseline.xml")
     }

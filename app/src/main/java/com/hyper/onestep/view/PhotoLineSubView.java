@@ -1,6 +1,5 @@
 package com.hyper.onestep.view;
 import android.content.Context;
-import android.content.ContextWrapper;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.Color;
@@ -18,7 +17,6 @@ import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.RelativeLayout;
 import android.widget.TextView;
-import com.hyper.onestep.MainActivity;
 import com.hyper.onestep.R;
 import com.hyper.onestep.util.ImageInfo;
 import com.hyper.onestep.util.ImageLoader;
@@ -117,13 +115,7 @@ public class PhotoLineSubView extends FrameLayout {
                     contentUri = DragHelper.resolveContentUri(mContext, new File(imageInfo.filePath));
                 }
                 if (contentUri == null) return false;
-                Context context = mContext;
-                while (context instanceof ContextWrapper wrapper && !(context instanceof MainActivity)) {
-                    context = wrapper.getBaseContext();
-                }
-                return (context instanceof MainActivity activity
-                        && activity.beginRecentMediaDrag(v, contentUri, imageInfo.mimeType))
-                        || DragHelper.dragImage(v, mContext, contentUri, imageInfo.mimeType);
+                return DragHelper.dragPanelImage(v, contentUri, imageInfo.mimeType);
             }
         });
         if(mCallBack != null) {

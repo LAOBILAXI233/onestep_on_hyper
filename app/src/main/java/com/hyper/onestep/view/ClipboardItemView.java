@@ -1,6 +1,7 @@
 package com.hyper.onestep.view;
 import com.hyper.onestep.R;
 import com.hyper.onestep.lsp.DragHelper;
+import com.hyper.onestep.util.RecentClipManager;
 import com.hyper.onestep.util.Tracker;
 import com.hyper.onestep.util.Utils;
 import android.content.Context;
@@ -11,6 +12,7 @@ import android.view.LayoutInflater;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
+import android.view.ViewGroup;
 import android.view.ViewParent;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -26,8 +28,10 @@ public class ClipboardItemView extends LinearLayout {
         boolean onDelete(CopyHistoryItem item);
     }
     private TextView mDateText;
+    private View mItemFrame;
     private View mItemGroup;
     private TextView mText;
+    private ImageView mImage;
     private TextView mMoreLabel;
     private View mDeleteUnderlay;
     private ImageView mDeleteStart;
@@ -66,8 +70,10 @@ public class ClipboardItemView extends LinearLayout {
         setOrientation(LinearLayout.VERTICAL);
         LayoutInflater.from(context).inflate(R.layout.copy_history_item, this, true);
         mDateText = (TextView) findViewById(R.id.date_content);
+        mItemFrame = findViewById(R.id.clipboard_item_frame);
         mItemGroup = findViewById(R.id.text_item);
         mText = (TextView) findViewById(R.id.text);
+        mImage = (ImageView) findViewById(R.id.clipboard_image);
         mMoreLabel = (TextView) findViewById(R.id.more_label);
         mDeleteUnderlay = findViewById(R.id.clipboard_delete_underlay);
         mDeleteStart = (ImageView) findViewById(R.id.clipboard_delete_start);
@@ -97,6 +103,11 @@ public class ClipboardItemView extends LinearLayout {
         mMoreLabel.setVisibility(View.GONE);
         mDateText.setVisibility(View.GONE);
         mItemGroup.setVisibility(View.GONE);
+        mItemGroup.setContentDescription(null);
+        mText.setVisibility(View.VISIBLE);
+        mImage.setVisibility(View.GONE);
+        mImage.setImageDrawable(null);
+        setRowHeight(R.dimen.clipboard_text_row_height);
         setOnClickListener(null);
         setOnLongClickListener(null);
         mItemGroup.setOnClickListener(null);
@@ -109,7 +120,22 @@ public class ClipboardItemView extends LinearLayout {
         }
         mBoundItem = item;
         mDeleteListener = deleteListener;
-        mText.setText(item.mContent);
+        RecentClipManager clipboard = RecentClipManager.getInstance(mContext);
+        if (item.isImage()) {
+            setRowHeight(R.dimen.clipboard_image_row_height);
+            mItemGroup.setContentDescription(getContext().getString(R.string.clipboard_image));
+            mText.setText(R.string.clipboard_image);
+            int size = getResources().getDimensionPixelSize(R.dimen.clipboard_image_row_height);
+            clipboard.loadImageThumbnail(item, size, thumbnail -> {
+                if (mBoundItem == item) {
+                    mImage.setImageBitmap(thumbnail);
+                    mImage.setVisibility(View.VISIBLE);
+                    mText.setVisibility(View.GONE);
+                }
+            });
+        } else {
+            mText.setText(item.mContent);
+        }
         mItemGroup.setVisibility(View.VISIBLE);
         mItemGroup.setOnClickListener(new View.OnClickListener() {
             @Override
@@ -117,9 +143,19 @@ public class ClipboardItemView extends LinearLayout {
                 if (mDeleteAnimating || mBoundItem != item) {
                     return;
                 }
-                Utils.copyText(mContext, item.mContent, false);
+                if (item.isImage()) {
+                    try {
+                        clipboard.copyImage(item.imageUri, item.imageMimeType);
+                    } catch (RuntimeException error) {
+                        Toast.makeText(mContext, R.string.fail_to_load_image, Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                } else {
+                    Utils.copyText(mContext, item.mContent, false);
+                }
                 Utils.resumeSidebar(mContext);
-                Toast.makeText(mContext, R.string.text_copied, Toast.LENGTH_SHORT).show();
+                Toast.makeText(mContext, item.isImage() ? R.string.clipboard_image_copied
+                        : R.string.text_copied, Toast.LENGTH_SHORT).show();
                 Tracker.onClick(Tracker.EVENT_COPY);
             }
         });
@@ -129,7 +165,14 @@ public class ClipboardItemView extends LinearLayout {
                 if (mSwiping || mDeleteAnimating || mBoundItem != item) {
                     return true;
                 }
-                DragHelper.dragText(view, mContext, item.mContent);
+                if (item.isImage()) {
+                    if (mImage.getDrawable() != null) {
+                        view.setPressed(false);
+                        DragHelper.dragPanelImage(mImage, item.imageUri, item.imageMimeType);
+                    }
+                } else {
+                    DragHelper.dragText(view, mContext, item.mContent);
+                }
                 return true;
             }
         });
@@ -139,6 +182,14 @@ public class ClipboardItemView extends LinearLayout {
                 deleteBoundItem();
             }
         });
+    }
+    private void setRowHeight(int heightResource) {
+        ViewGroup.LayoutParams params = mItemFrame.getLayoutParams();
+        int height = getResources().getDimensionPixelSize(heightResource);
+        if (params.height != height) {
+            params.height = height;
+            mItemFrame.setLayoutParams(params);
+        }
     }
     private boolean handleSwipeTouch(MotionEvent event) {
         if (mBoundItem == null) {
