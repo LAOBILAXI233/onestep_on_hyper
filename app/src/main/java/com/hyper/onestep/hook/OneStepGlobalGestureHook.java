@@ -56,7 +56,8 @@ final class OneStepGlobalGestureHook {
     }
 
     static boolean allowsCornerGesture(Context context) {
-        if (!WorkspaceActivation.isEnabled(context)) return false;
+        if (!WorkspaceActivation.isEnabled(context)
+                || !WorkspaceActivation.isGestureLaunchEnabled(context)) return false;
         Set<String> blocked = WorkspaceGestureBlacklist.load(context);
         if (blocked.isEmpty()) return true;
         EntryTarget target = TASK_LOOKUP == null ? null : TASK_LOOKUP.capture();

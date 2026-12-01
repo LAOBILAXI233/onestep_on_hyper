@@ -46,6 +46,7 @@ public final class OneStepSettingsStore {
             "status_bar_spacing_enabled";
     private static final String PREF_BOTTOM_GESTURE_SPACING_ENABLED =
             "bottom_gesture_spacing_enabled";
+    private static final String PREF_WINDOW_IME_ENABLED = "window_ime_enabled";
     private static final String PREF_MEDIA_PLAYER_VISIBLE_LEGACY = "media_player_visible";
     private static final String PREF_SENSOR_UID_OVERRIDES = "sensor_uid_overrides";
     private static final String PREF_ONE_STEP_TRIGGER_AREA_SCALE =
@@ -174,6 +175,14 @@ public final class OneStepSettingsStore {
 
     public void saveBackgroundBlurEnabled(boolean enabled) {
         preferences.edit().putBoolean(PREF_BACKGROUND_BLUR_ENABLED, enabled).apply();
+    }
+
+    public boolean isWindowImeEnabled() {
+        return preferences.getBoolean(PREF_WINDOW_IME_ENABLED, false);
+    }
+
+    public void saveWindowImeEnabled(boolean enabled) {
+        preferences.edit().putBoolean(PREF_WINDOW_IME_ENABLED, enabled).apply();
     }
 
     public void saveGridLayout(int rows, int columns) {

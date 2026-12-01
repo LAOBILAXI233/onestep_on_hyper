@@ -97,6 +97,7 @@ private val systemPoints = listOf(
     "inputSink" to "窗口输入拦截区域",
     "sideFocus" to "侧窗焦点切换",
     "sideTouch" to "侧窗应用触摸隔离",
+    "windowIme" to "输入法跟随窗口",
     "statusBar" to "状态栏控制",
     "rotation" to "独立窗口旋转",
     "rotatedTouch" to "横屏触摸映射",

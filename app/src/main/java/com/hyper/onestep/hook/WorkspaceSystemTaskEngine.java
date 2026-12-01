@@ -65,6 +65,8 @@ final class WorkspaceSystemTaskEngine extends BroadcastReceiver {
     private static final String DESKTOP_ACTIVITY_HOOK = "vanstep.system.nativeWorkspace.desktopActivity";
     private static final String DESKTOP_TRANSITION_HOOK = DESKTOP_ACTIVITY_HOOK + ".";
     private static final String INPUT_CROP_HOOK = "vanstep.system.nativeWorkspace.inputCrop";
+    private static final String WINDOW_IME_HOOK = "vanstep.system.nativeWorkspace.windowIme";
+    private static final String WINDOW_IME_INSETS_HOOK = WINDOW_IME_HOOK + ".insets";
     private static final String INPUT_SINK_CROP_HOOK = "vanstep.system.nativeWorkspace.inputSinkCrop";
     private static final String SIDE_TAP_FOCUS_HOOK = "vanstep.system.nativeWorkspace.sideTapFocus";
     private static final String TASK_VISIBILITY_HOOK = "vanstep.system.nativeWorkspace.taskVisibility";
@@ -107,6 +109,9 @@ final class WorkspaceSystemTaskEngine extends BroadcastReceiver {
     private String registrationFailure;
     private HandlerThread legacyCommandsThread;
     private HookHandle surfaceHook;
+    private final HookHandle windowImeHook;
+    private final HookHandle windowImeInsetsHook;
+    private final WorkspaceImeInsets windowImeInsets;
     private WindowTouchGate windowTouchGate;
     private boolean closed;
 
@@ -125,6 +130,9 @@ final class WorkspaceSystemTaskEngine extends BroadcastReceiver {
                 (role, method, id) -> hookRootHome(module, role, method, id));
         hookTrials = new WorkspaceHookTrials(statusBarTrial, systemHomeTrial, rootHomeTrial);
         hyperDragOverlay.install(module, loader, previous);
+        windowImeHook = installWindowImePlacement(module);
+        windowImeInsets = windowImeHook == null ? null : WorkspaceImeInsets.resolve(loader);
+        windowImeInsetsHook = windowImeInsets == null ? null : installWindowImeInsets(module);
         try {
             Class<?> task = Class.forName("com.android.server.wm.Task", false, loader);
             Method prepare = task.getDeclaredMethod("prepareSurfaces");
@@ -228,6 +236,8 @@ final class WorkspaceSystemTaskEngine extends BroadcastReceiver {
                         .findFirst().orElse(null);
             }
             else if (INPUT_CROP_HOOK.equals(hook.getId())) next = inputCropHook;
+            else if (WINDOW_IME_HOOK.equals(hook.getId())) next = windowImeHook;
+            else if (WINDOW_IME_INSETS_HOOK.equals(hook.getId())) next = windowImeInsetsHook;
             else if (INPUT_SINK_CROP_HOOK.equals(hook.getId())) next = inputSinkCropHook;
             else if (SIDE_TAP_FOCUS_HOOK.equals(hook.getId())) next = sideTapFocusHook;
             else if (TASK_VISIBILITY_HOOK.equals(hook.getId())) next = taskVisibilityHook;
@@ -261,6 +271,10 @@ final class WorkspaceSystemTaskEngine extends BroadcastReceiver {
         WindowTouchGate touchGate = windowTouchGate;
         HookDiagnostics.point(result, "sideTouch", touchGate != null,
                 touchGate == null ? "侧窗输入隔离接口未匹配" : touchGate.setter().toString());
+        boolean windowImeAvailable = windowImeInsetsHook != null && platform != null && platform.supportsWindowIme();
+        HookDiagnostics.point(result, "windowIme", windowImeAvailable,
+                windowImeAvailable ? windowImeHook.getExecutable() + "\n" + windowImeInsetsHook.getExecutable()
+                        : "窗口内输入法布局或避让接口未匹配");
         homeInput.addDiagnostics(result);
         hyperDragOverlay.addDiagnostics(result);
         WorkspaceCornerInput input = monitor;
@@ -277,7 +291,7 @@ final class WorkspaceSystemTaskEngine extends BroadcastReceiver {
         return hookTrials.command(request);
     }
 
-    Bundle setEnabled(boolean enabled) {
+    Bundle setEnabled(boolean enabled, boolean gestureOnly) {
         Bundle result = new Bundle();
         Context system = context;
         if (system == null || closed) {
@@ -285,14 +299,20 @@ final class WorkspaceSystemTaskEngine extends BroadcastReceiver {
             return result;
         }
         try {
-            if (WorkspaceActivation.isEnabled(system) != enabled && !WorkspaceActivation.setEnabled(system, enabled)) {
-                result.putString("error", "无法保存总开关状态");
+            boolean current = gestureOnly ? WorkspaceActivation.isGestureLaunchEnabled(system)
+                    : WorkspaceActivation.isEnabled(system);
+            boolean saved = current == enabled || (gestureOnly
+                    ? WorkspaceActivation.setGestureLaunchEnabled(system, enabled)
+                    : WorkspaceActivation.setEnabled(system, enabled));
+            if (!saved) {
+                result.putString("error", "无法保存开关状态");
             } else {
-                WorkspaceDiagnostics.info("workspace_activation", "enabled=" + enabled);
+                WorkspaceDiagnostics.info(gestureOnly ? "workspace_gesture_launch" : "workspace_activation",
+                        "enabled=" + enabled);
             }
         } catch (RuntimeException failure) {
             Log.w(TAG, "Cannot update workspace activation", failure);
-            result.putString("error", "无法保存总开关状态");
+            result.putString("error", "无法保存开关状态");
         }
         return result;
     }
@@ -916,6 +936,37 @@ final class WorkspaceSystemTaskEngine extends BroadcastReceiver {
         }
     }
 
+    private HookHandle installWindowImePlacement(XposedModule module) {
+        try {
+            Method prepare = windowClass("DisplayContent").getDeclaredMethod("prepareSurfaces");
+            return module.hook(prepare).setId(WINDOW_IME_HOOK)
+                    .setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                        Object result = chain.proceed();
+                        WorkspaceNativeSession current = session;
+                        if (current != null) current.stageWindowIme(chain.getThisObject());
+                        return result;
+                    });
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError | HookFailedError failure) {
+            Log.w(TAG, "Workspace IME surface placement unavailable", failure);
+            return null;
+        }
+    }
+
+    private HookHandle installWindowImeInsets(XposedModule module) {
+        try {
+            return module.hook(windowImeInsets.windowInsetsState).setId(WINDOW_IME_INSETS_HOOK)
+                    .setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                        Object result = chain.proceed();
+                        WorkspacePlatformTasks current = platform;
+                        return current != null && Thread.holdsLock(current.lock)
+                                ? current.windowImeInsets(chain.getThisObject(), result) : result;
+                    });
+        } catch (RuntimeException | LinkageError | HookFailedError failure) {
+            Log.w(TAG, "Workspace IME inset hook unavailable", failure);
+            return null;
+        }
+    }
+
     private HookHandle installInputCrop(XposedModule module) {
         try {
             Class<?> window = windowClass("WindowState");
@@ -1212,7 +1263,7 @@ final class WorkspaceSystemTaskEngine extends BroadcastReceiver {
                 main.postDelayed(register, 1_000L);
                 return;
             }
-            platform = new WorkspacePlatformTasks(loader, routesTaskOrientation, taskViewport);
+            platform = new WorkspacePlatformTasks(loader, routesTaskOrientation, taskViewport, windowImeInsets);
             if (Build.VERSION.SDK_INT >= 34) {
                 IntentFilter commands = new IntentFilter(WorkspaceWindowProtocol.CONNECT);
                 commands.addAction(WorkspaceGestureBlacklist.UPDATE);
@@ -1326,7 +1377,7 @@ final class WorkspaceSystemTaskEngine extends BroadcastReceiver {
         if (!WorkspaceActivation.isEnabled(context)) return;
         if (current != null && !current.retire(false)) return;
         WorkspaceNativeSession next = new WorkspaceNativeSession(loader, main, platform,
-                gesture, host, uid, callback, returnedTasks, this::onClosed);
+                gesture, host, uid, callback, returnedTasks, this::onClosed, windowImeInsetsHook != null);
         session = next;
         next.connect();
     }
@@ -1338,6 +1389,7 @@ final class WorkspaceSystemTaskEngine extends BroadcastReceiver {
     boolean openWorkspace(int side, long downTime) {
         Context system = context;
         if (system == null || !WorkspaceActivation.isEnabled(system)
+                || !WorkspaceActivation.isGestureLaunchEnabled(system)
                 || (side != WorkspaceLaunch.LEFT && side != WorkspaceLaunch.RIGHT)) return false;
         WorkspaceNativeSession current = session;
         if (current == null || !current.ownsSystemNavigation()) {

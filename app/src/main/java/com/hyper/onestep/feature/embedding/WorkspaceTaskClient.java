@@ -78,6 +78,7 @@ public final class WorkspaceTaskClient implements AutoCloseable {
     private boolean navigationActive;
     private boolean allWindowsTouch;
     private boolean preserveTaskCanvas;
+    private boolean windowImeEnabled;
     private boolean closed;
     private boolean taskStateRefreshQueued;
     private List<WorkspaceTaskHistoryEntry> history = List.of();
@@ -290,6 +291,7 @@ public final class WorkspaceTaskClient implements AutoCloseable {
         handler.removeCallbacks(connectRetry);
         if (preserveTaskCanvas) send(channel, remote -> remote.setPreserveTaskCanvas(true));
         if (allWindowsTouch) send(channel, remote -> remote.setAllWindowsTouch(true));
+        if (windowImeEnabled) send(channel, remote -> remote.setWindowImeEnabled(true));
         if (navigationActive) send(channel, remote -> remote.setNavigationActive(true));
         Log.i(TAG, "Native workspace connected for host #" + hostTaskId);
         HookTrialProfiles.restore(context);
@@ -437,6 +439,12 @@ public final class WorkspaceTaskClient implements AutoCloseable {
         send(remote -> remote.setPreserveTaskCanvas(enabled));
         lastFrame.count = 0;
         invalidateLayout();
+    }
+
+    public void setWindowImeEnabled(boolean enabled) {
+        if (closed || windowImeEnabled == enabled) return;
+        windowImeEnabled = enabled;
+        send(remote -> remote.setWindowImeEnabled(enabled));
     }
 
     boolean dispatchNavigation(String method, Bundle extras) {

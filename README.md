@@ -22,11 +22,27 @@
 ## 打开后怎么玩
 
 - **打开工作台**。从支持的全屏应用触发时，当前应用会顺着手势缩进主窗。从系统桌面触发时，有空位就把桌面带进来。也可以点 VanStep 图标打开工作台。
+- **用磁贴打开**。在快捷设置编辑页添加 VanStep 磁贴，点一下就能打开工作台。只想用图标、磁贴或命令启动时，可以在 VanStep 设置里关闭「手势启动」。
 - **切换应用**。点顶部应用栏可以打开应用，点侧窗可以把它换到主窗。应用列表支持置顶、手动排序和按使用频率排序。把侧窗往外滑，任务就会退到后台，之后还能从系统最近任务接着用。
 - **拖图、拖文件**。顶部有「最近媒体」「近期文件」和「剪贴板」。把条目拖到应用图标上就能分享，拖到窗口里则会尝试在该窗口打开。命中分享目标时会有震动反馈。
 - **长按提取文字和图片**。开启「拖拽分享」后，长按可识别的内容即可提取。文字可以先在分词界面选好，再长按拖到窗口或分享目标。拖动时可以预览内容。
 - **切到播放器**。左右滑动顶部组件，可以在播放器和三个快捷入口之间切换。播放器支持播放、暂停和切歌，下次打开还会记得上次停在哪一页。
 - **返回或退出**。工作台里的返回手势交给焦点应用，Home 在工作台里处理。要结束工作台，用顶部的退出按钮。当前焦点任务会放大回到前台，其他任务会留在系统最近任务里。
+
+## Shell 命令
+
+在 **VanStep 设置 → Shell 命令** 可以查看并逐条复制命令。把命令粘贴到设备的 root shell 或拥有 root 权限的自动化工具中运行。
+
+```sh
+# 启动
+am start -n io.github.laobilaxi233.vanstep/com.hyper.onestep.WorkspaceCommandActivity -a com.hyper.sidebar.ACTION_ON_ONE_STEP
+# 关闭
+am start -n io.github.laobilaxi233.vanstep/com.hyper.onestep.WorkspaceCommandActivity -a com.hyper.sidebar.ACTION_OFF_ONE_STEP
+# 切换
+am start -n io.github.laobilaxi233.vanstep/com.hyper.onestep.WorkspaceCommandActivity -a com.hyper.sidebar.ACTION_TOGGLE_ONE_STEP
+```
+
+启动支持冷启动。关闭会正常退出工作台，并将任务交还系统。切换会根据工作台当前状态决定启动还是关闭。原有 `am broadcast` 脚本可继续向 `io.github.laobilaxi233.vanstep` 发送同名动作。
 
 ## 遇到问题
 
@@ -65,14 +81,6 @@ VanStep 把每一帧的槽位位置和大小交给 `system_server`。任务 Surf
 APK 开启了 API 102 自动热重载。支持该功能的框架可以把更新应用到已加载模块的进程。重载前，VanStep 会先归还工作台任务。要是还有应用正准备入窗，本次重载会暂缓，等启动结束后再试。
 
 抓日志时，可以按 `VanStepXposed`、`VanStepWorkspaceInput`、`OneStepGlobalGesture` 和 `VanStepNativeWindow` 过滤。
-
-### 广播入口
-
-当 VanStep 的界面实例还在运行时，可以用 `ACTION_ON_ONE_STEP` 打开工作台。旧脚本用的 `ACTION_TOGGLE_ONE_STEP` 也能用。工作台已经打开时，重复发送会留在当前工作台。
-
-```sh
-su -c 'am broadcast -a com.hyper.sidebar.ACTION_ON_ONE_STEP -p io.github.laobilaxi233.vanstep'
-```
 
 ## 致谢
 

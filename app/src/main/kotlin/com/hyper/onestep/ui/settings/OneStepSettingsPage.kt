@@ -183,6 +183,7 @@ class OneStepSettingsPage(
         var topComponentScalePct by mutableIntStateOf(TOP_COMPONENT_SCALE_DEFAULT)
         var statusBarSpacingEnabled by mutableStateOf(false)
         var bottomGestureSpacingEnabled by mutableStateOf(false)
+        var windowImeEnabled by mutableStateOf(false)
         var logRecordingEnabled by mutableStateOf(false)
         var sideWindowCount by mutableIntStateOf(4)
         var maxSideWindowCount by mutableIntStateOf(MAX_SIDE_WINDOWS)
@@ -265,7 +266,10 @@ class OneStepSettingsPage(
 
     fun hide() {
         val wasVisible = isVisible()
-        if (wasVisible) composeViewRef?.clearFocus()
+        if (wasVisible) {
+            dismissKeyboard()
+            composeViewRef?.clearFocus()
+        }
         pageView?.let { page ->
             when (val parent = page.parent) {
                 is OneStepWindowView -> parent.hideInternalOverlay(page)
@@ -392,6 +396,7 @@ class OneStepSettingsPage(
         state.topComponentScalePct = callbacks.topComponentScalePct()
         state.statusBarSpacingEnabled = callbacks.statusBarSpacingEnabled()
         state.bottomGestureSpacingEnabled = callbacks.bottomGestureSpacingEnabled()
+        state.windowImeEnabled = callbacks.windowImeEnabled()
         state.backgroundBlurEnabled = callbacks.backgroundBlurEnabled()
         state.logRecordingEnabled = callbacks.logRecordingEnabled()
         state.sideWindowCount = callbacks.sideWindowCount()
@@ -496,7 +501,10 @@ class OneStepSettingsPage(
     }
 }
 
-private enum class VanRoute { Main, HyperDrag, AppList, GestureBlacklist, ShareTargets, Experimental, Diagnostics, About, License }
+private enum class VanRoute {
+    Main, HyperDrag, AppList, GestureBlacklist, ShareTargets, Experimental, Diagnostics,
+    ShellCommands, About, License,
+}
 
 @Composable
 internal fun VanStepSettingsApp(page: OneStepSettingsPage) {
@@ -557,6 +565,9 @@ internal fun VanStepSettingsApp(page: OneStepSettingsPage) {
                         page.state.logRecordingEnabled = enabled
                         page.callbacks.saveLogRecordingEnabled(enabled)
                     },
+                )
+                VanRoute.ShellCommands -> VanStepShellCommandsPage(
+                    onBack = { backStack.removeAt(backStack.lastIndex) },
                 )
                 VanRoute.About -> VanStepAboutPage(
                     page = page,
@@ -749,11 +760,21 @@ private fun MainPage(
                             callbacks.saveBottomGestureSpacingEnabled(checked)
                         },
                     )
+                    SwitchPreference(
+                        title = "输入法跟随窗口",
+                        summary = "键盘显示在当前输入的应用窗口内",
+                        checked = state.windowImeEnabled,
+                        onCheckedChange = { checked ->
+                            state.windowImeEnabled = checked
+                            callbacks.saveWindowImeEnabled(checked)
+                        },
+                    )
                 }
             }
 
             item(key = "sliders-card") {
                 Card(modifier = Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp)) {
+                    WorkspaceGestureLaunchSwitch()
                     ArrowPreference(
                         title = "手势黑名单",
                         summary = "在选中的应用内滑动屏幕边角时，不进入 $appName",
@@ -860,6 +881,11 @@ private fun MainPage(
                         title = "诊断",
                         summary = "设备信息、Hook 点位与日志导出",
                         onClick = { onOpenRoute(VanRoute.Diagnostics) },
+                    )
+                    ArrowPreference(
+                        title = "Shell 命令",
+                        summary = "查看和复制启动、关闭及切换命令",
+                        onClick = { onOpenRoute(VanRoute.ShellCommands) },
                     )
                     ArrowPreference(
                         title = "开源许可与第三方声明",

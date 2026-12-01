@@ -52,6 +52,7 @@ final class WorkspaceNativeSession {
     private final int user;
     private final IWorkspaceWindowClient client;
     private final Consumer<WorkspaceNativeSession> onClosed;
+    private final boolean supportsWindowIme;
     private final Slot[] slots = new Slot[WorkspaceWindowProtocol.MAX_TASKS];
     private final long[] latest = new long[slots.length];
     private final List<Slot> pending = new ArrayList<>(slots.length);
@@ -81,6 +82,7 @@ final class WorkspaceNativeSession {
     private boolean canvasPolicyChanged;
     private boolean navigationActive;
     private boolean allWindowsTouch;
+    private volatile boolean windowImeEnabled;
     private volatile long launcherEdgeDownTime = -1L;
     private boolean reportedSurfaceError;
     private boolean reportedToolsLayerError;
@@ -90,7 +92,7 @@ final class WorkspaceNativeSession {
     WorkspaceNativeSession(ClassLoader loader, Handler main, WorkspacePlatformTasks platform,
                            OneStepGlobalGestureHook gesture, int host, int uid,
                            IWorkspaceWindowClient client, Map<Integer, ReturnedTask> returnedTasks,
-                           Consumer<WorkspaceNativeSession> onClosed)
+                           Consumer<WorkspaceNativeSession> onClosed, boolean observesImeSurfaces)
             throws ReflectiveOperationException {
         this.loader = loader;
         this.main = main;
@@ -102,6 +104,7 @@ final class WorkspaceNativeSession {
         this.client = client;
         this.returnedTasks = returnedTasks;
         this.onClosed = onClosed;
+        supportsWindowIme = observesImeSurfaces && platform.supportsWindowIme();
         orientationSensor = new OrientationEventListener(platform.context()) {
             @Override public void onOrientationChanged(int orientation) {
                 synchronized (platform.lock) {
@@ -874,6 +877,39 @@ final class WorkspaceNativeSession {
         }
     }
 
+    void stageWindowIme(Object display) {
+        if (!windowImeEnabled) return;
+        synchronized (platform.lock) {
+            if (windowImeEnabled && display == platform.defaultDisplay()) {
+                stageWindowIme(display, platform.syncTransaction(display));
+            }
+        }
+    }
+
+    private void stageWindowIme(Object display, SurfaceControl.Transaction transaction) {
+        if (!windowImeEnabled) return;
+        try {
+            Slot focus = navigationActive && !closed && !closing && returning == null
+                    && !restoringTasks && overview == null && homeRecents == null && fullscreenExitTask == null
+                    ? visibleSlotForTask(platform.focusedActivityTask()) : null;
+            if (!allWindowsTouch && focus != interactive) focus = null;
+            platform.stageWindowIme(display, focus == null ? null : focus.task,
+                    focus == null ? null : focus.frame, transaction);
+        } catch (RuntimeException | LinkageError failure) {
+            windowImeEnabled = false;
+            Log.w(TAG, "Cannot place IME inside workspace window", failure);
+            clearWindowImePlacement();
+        }
+    }
+
+    private void clearWindowImePlacement() {
+        try {
+            platform.clearWindowImePlacement();
+        } catch (RuntimeException | LinkageError failure) {
+            Log.w(TAG, "Cannot restore system IME placement", failure);
+        }
+    }
+
     boolean retainsFocusOnSideTap(Object window) {
         synchronized (platform.lock) {
             if (!navigationActive || closed || closing || returning != null || restoringTasks) return false;
@@ -1390,6 +1426,7 @@ final class WorkspaceNativeSession {
         fullscreenExitTask = isVisibleTask(slot) && overview == null ? slot.task : null;
         if (fullscreenExitTask == previous) return;
         if (fullscreenExitTask != null) {
+            clearWindowImePlacement();
             platform.prepareFullscreenExit(fullscreenExitTask);
         } else if (previous != null) {
             applySurfaces();
@@ -1422,6 +1459,7 @@ final class WorkspaceNativeSession {
                 applyTemporaryOverviewFrame(transaction);
                 platform.scheduleAnimation(overview.task);
             }
+            if (windowImeEnabled) stageWindowIme(platform.defaultDisplay(), transaction);
             transaction.apply();
         }
     }
@@ -1458,6 +1496,7 @@ final class WorkspaceNativeSession {
             return;
         }
         returning = new ReturnRequest(operation, focus, history);
+        clearWindowImePlacement();
         pending.removeIf(WorkspaceNativeSession::isWaitingForLaunchConfirmation);
         for (Slot pendingSlot : pending) pendingSlot.cancelled = true;
         if (pending.isEmpty()) finishReturn();
@@ -1498,6 +1537,7 @@ final class WorkspaceNativeSession {
         restoringTasks = true;
         setReleasing(true);
         try {
+            clearWindowImePlacement();
             platform.clearWorkspaceStatusBarLayers();
             if (!tasks.isEmpty()) platform.restore(tasks, tasks.contains(focus) ? focus : null, focus == null);
         } catch (RuntimeException failure) {
@@ -1998,6 +2038,20 @@ final class WorkspaceNativeSession {
             });
         }
 
+        @Override public void setWindowImeEnabled(boolean enabled) {
+            submit(-1, 0L, () -> {
+                if (enabled && !supportsWindowIme) {
+                    WorkspaceDiagnostics.info("window_ime", "result=unsupported");
+                    return;
+                }
+                if (windowImeEnabled == enabled) return;
+                windowImeEnabled = enabled;
+                if (enabled) platform.scheduleWindowImePlacement();
+                else clearWindowImePlacement();
+                WorkspaceDiagnostics.info("window_ime", "enabled=" + enabled);
+            });
+        }
+
         @Override public boolean dispatchHome() {
             if (Binder.getCallingUid() != uid) return false;
             return WorkspaceNativeSession.this.dispatchHome();
@@ -2086,6 +2140,7 @@ final class WorkspaceNativeSession {
                         schedulePoll(0L);
                     }
                 } else {
+                    clearWindowImePlacement();
                     platform.clearWorkspaceStatusBarLayers();
                     orientationSensor.disable();
                     sensorLandscapeRotation = -1;

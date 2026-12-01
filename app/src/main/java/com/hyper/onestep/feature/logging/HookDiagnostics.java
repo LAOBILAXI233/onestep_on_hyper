@@ -13,8 +13,9 @@ import android.util.Log;
 
 import com.hyper.onestep.feature.tasks.WorkspaceWindowProtocol;
 
-import java.util.function.Supplier;
+import java.util.function.BiFunction;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 /** On-demand hook snapshot. Only the module APK can send a probe. */
 public final class HookDiagnostics {
@@ -23,6 +24,7 @@ public final class HookDiagnostics {
     private static final String REPAIR = "repair";
     private static final String TRIAL = "trialCommand";
     private static final String ACTIVATION = "activation";
+    private static final String GESTURE_ACTIVATION = "gestureActivation";
     private static final String TAG = "VanStepCompat";
     public static final String FRAMEWORK = "framework";
     public static final String REPAIR_DETAIL = "repairDetail";
@@ -39,8 +41,10 @@ public final class HookDiagnostics {
         context.sendBroadcast(requestIntent(processPackage, receiver).putExtra(TRIAL, command));
     }
 
-    public static void requestActivation(Context context, boolean enabled, ResultReceiver receiver) {
-        context.sendBroadcast(requestIntent("android", receiver).putExtra(ACTIVATION, enabled));
+    public static void requestActivation(Context context, boolean enabled, boolean gestureOnly,
+                                         ResultReceiver receiver) {
+        context.sendBroadcast(requestIntent("android", receiver)
+                .putExtra(gestureOnly ? GESTURE_ACTIVATION : ACTIVATION, enabled));
     }
 
     private static Intent requestIntent(String processPackage, ResultReceiver receiver) {
@@ -62,14 +66,14 @@ public final class HookDiagnostics {
         private final Supplier<Bundle> snapshot;
         private final Supplier<Bundle> repair;
         private final Function<Bundle, Bundle> trial;
-        private final Function<Boolean, Bundle> activation;
+        private final BiFunction<Boolean, Boolean, Bundle> activation;
         private final Runnable register = this::register;
         private Context registered;
         private volatile boolean closed;
         private int attempts;
 
         public Responder(Supplier<Context> findContext, Supplier<Bundle> snapshot, Supplier<Bundle> repair,
-                         Function<Bundle, Bundle> trial, Function<Boolean, Bundle> activation) {
+                         Function<Bundle, Bundle> trial, BiFunction<Boolean, Boolean, Bundle> activation) {
             this.findContext = findContext;
             this.snapshot = snapshot;
             this.repair = repair;
@@ -107,8 +111,11 @@ public final class HookDiagnostics {
                 Object reply = intent.getParcelableExtra(REPLY);
                 if (reply instanceof ResultReceiver receiver) {
                     Bundle command = intent.getBundleExtra(TRIAL);
-                    if (intent.hasExtra(ACTIVATION) && activation != null) {
-                        receiver.send(1, activation.apply(intent.getBooleanExtra(ACTIVATION, true)));
+                    boolean gestureOnly = intent.hasExtra(GESTURE_ACTIVATION);
+                    String activationKey = gestureOnly ? GESTURE_ACTIVATION : ACTIVATION;
+                    if (intent.hasExtra(activationKey) && activation != null) {
+                        receiver.send(1, activation.apply(
+                                intent.getBooleanExtra(activationKey, true), gestureOnly));
                     } else if (command != null) receiver.send(1, trial.apply(command));
                     else if (!intent.getBooleanExtra(REPAIR, false)) receiver.send(1, snapshot.get());
                     else try {

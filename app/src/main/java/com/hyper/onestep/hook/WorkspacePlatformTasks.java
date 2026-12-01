@@ -14,6 +14,7 @@ import android.graphics.Point;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Region;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.IBinder;
 import android.os.Process;
@@ -82,6 +83,14 @@ final class WorkspacePlatformTasks {
     private final Method imeContainer;
     private final Field imeWindow;
     private final Method windowTouchableRegion;
+    private final Field imeLayeringTarget;
+    private final Field imeSurfaceParent;
+    private final Method imeContainerOrganized;
+    private final Method relativeDisplayRotation;
+    private final Field magnificationSpec;
+    private final Field imeContentInsets;
+    private final WorkspaceImeInsets imeInsets;
+    private WindowImePlacement windowImePlacement;
     private final Region imeHitRegion = new Region();
     private final Method activityUid;
     private final Field activityUser;
@@ -164,6 +173,12 @@ final class WorkspacePlatformTasks {
 
     private record ToolsLayer(Object window, SurfaceControl surface) {}
 
+    private record WindowImePlacement(Object display, Object container, SurfaceControl surface,
+                                      Rect logicalBounds, float x, float y, float scale,
+                                      Rect crop, WorkspaceImeInsets.Placement insets) {
+        boolean moved() { return insets != null; }
+    }
+
     private record StatusBarAssociation(Method animation, Field controller, Field associatedTask) {
         static StatusBarAssociation resolve(ClassLoader loader) {
             try {
@@ -205,7 +220,8 @@ final class WorkspacePlatformTasks {
         Object surfaceContainer() { return presentation.root; }
     }
 
-    WorkspacePlatformTasks(ClassLoader loader, boolean routesTaskOrientation, TaskViewport taskViewport)
+    WorkspacePlatformTasks(ClassLoader loader, boolean routesTaskOrientation, TaskViewport taskViewport,
+                           WorkspaceImeInsets imeInsets)
             throws ReflectiveOperationException {
         this.taskViewport = taskViewport;
         Class<?> atms = Class.forName("com.android.server.wm.ActivityTaskManagerService", false, loader);
@@ -256,6 +272,14 @@ final class WorkspacePlatformTasks {
         imeContainer = optionalMethod(display, "getImeContainer");
         imeWindow = optionalField(display, "mInputMethodWindow");
         windowTouchableRegion = optionalMethod(windows, "getTouchableRegion", Region.class);
+        imeLayeringTarget = optionalField(display, "mImeLayeringTarget");
+        imeSurfaceParent = optionalField(display, "mInputMethodSurfaceParent");
+        imeContainerOrganized = imeContainer == null ? null
+                : optionalMethod(imeContainer.getReturnType(), "isOrganized");
+        relativeDisplayRotation = optionalMethod(containers, "getRelativeDisplayRotation");
+        magnificationSpec = optionalField(display, "mMagnificationSpec");
+        imeContentInsets = optionalField(windows, "mGivenContentInsets");
+        this.imeInsets = imeInsets;
         WorkspaceDiagnostics.info("ime_touch", "region=" + windowTouchableRegion
                 + " container=" + (imeContainer != null) + " window=" + (imeWindow != null)
                 + " windowHitTest=" + (touchableWindowAt != null));
@@ -755,10 +779,147 @@ final class WorkspacePlatformTasks {
         return display == null || touchableWindowAt == null ? null : call(touchableWindowAt, display, x, y);
     }
 
+    boolean supportsWindowIme() {
+        return imeInsets != null && imeContainer != null && imeWindow != null && windowTouchableRegion != null
+                && imeLayeringTarget != null && imeSurfaceParent != null
+                && SurfaceControl.class.isAssignableFrom(imeSurfaceParent.getType())
+                && imeContainerOrganized != null
+                && (relativeDisplayRotation != null || Build.VERSION.SDK_INT <= Build.VERSION_CODES.S_V2);
+    }
+
+    void scheduleWindowImePlacement() {
+        Object display = defaultDisplay();
+        if (display != null) call(scheduleAnimation, display);
+    }
+
+    void stageWindowIme(Object display, Task task, Rect frame, SurfaceControl.Transaction transaction) {
+        if (display == null || display != defaultDisplay()) return;
+        WindowImePlacement next = task == null ? null : resolveWindowImePlacement(display, task, frame);
+        WindowImePlacement previous = windowImePlacement;
+        windowImePlacement = next;
+        if (previous != null && previous.moved()
+                && (next == null || !next.moved() || previous.surface() != next.surface())) {
+            restoreWindowImeSurface(transaction, previous);
+        }
+        if (next != null && next.moved()) {
+            Rect bounds = next.logicalBounds();
+            call(relativePosition, next.container(), position);
+            transaction.setPosition(next.surface(), position.x + next.x() - bounds.left,
+                    position.y + next.y() - bounds.top);
+            WorkspaceSurfaceTransaction.scale(transaction, next.surface(), next.scale());
+            WorkspaceSurfaceTransaction.crop(transaction, next.surface(), next.crop());
+        }
+        updateWindowImeInsets(previous, next);
+    }
+
+    private WindowImePlacement resolveWindowImePlacement(Object display, Task task, Rect frame) {
+        if (magnificationSpec != null && read(magnificationSpec, display) != null) return null;
+        Object target = read(imeLayeringTarget, display);
+        if (windowActivityTask(target) != task.container()) return null;
+        Object keyboard = read(imeWindow, display);
+        if (keyboard == null || !(boolean) call(windowVisible, keyboard)) return null;
+        Object container = call(imeContainer, display);
+        if (container == null || (boolean) call(imeContainerOrganized, container)
+                || (relativeDisplayRotation != null
+                    && (int) call(relativeDisplayRotation, container) != Surface.ROTATION_0)
+                || isValid(animationLeash(container)) || rotatedActivities.containsKey(task.container())) {
+            return null;
+        }
+        FrameState state = frames.get(task.surfaceContainer());
+        if (state == null || !state.transformed || state.withheld) return null;
+        SurfaceControl targetSurface = call(surface, container);
+        SurfaceControl nativeParent = (SurfaceControl) read(imeSurfaceParent, display);
+        if (!isValid(targetSurface) || !isValid(nativeParent)) return null;
+        Rect logical = new Rect(call(bounds, container));
+        Rect source = sourceBounds(task);
+        if (logical.isEmpty() || source.isEmpty()) return null;
+        WorkspaceTaskFrame.Fit taskFit = fitFrame(source, frame);
+        Object activity = read(windowActivity, target);
+        if (activity != null && nativeParent == call(surface, activity)) {
+            // WM already attached the IME to an activity in the scaled task.
+            Rect activityBounds = call(bounds, activity);
+            return new WindowImePlacement(display, container, targetSurface, logical,
+                    taskFit.x() + (logical.left - activityBounds.left) * taskFit.scale(),
+                    taskFit.y() + (logical.top - activityBounds.top) * taskFit.scale(),
+                    taskFit.scale(), new Rect(0, 0, logical.width(), logical.height()), null);
+        }
+        Object displayArea = call(parent, container);
+        if (displayArea == null || nativeParent != call(surface, displayArea)) return null;
+        Rect keyboardFrame = call(windowFrame, keyboard);
+        Rect contentInsets = imeContentInsets == null ? null : (Rect) read(imeContentInsets, keyboard);
+        int keyboardHeight = contentInsets == null
+                ? keyboardFrame.height() : keyboardFrame.height() - contentInsets.top - contentInsets.bottom;
+        if (keyboardHeight <= 0) return null;
+        // Only the occupied part of the IME participates in height fitting.
+        float insetScale = Math.min((float) source.width() / logical.width(),
+                (float) source.height() / keyboardHeight);
+        float scale = taskFit.scale() * insetScale;
+        Rect app = new Rect(call(bounds, task.container()));
+        app.right = app.left + source.width();
+        app.bottom = app.top + source.height();
+        int cropTop = Math.max(0, (int) Math.ceil(logical.height() - source.height() / insetScale));
+        return new WindowImePlacement(display, container, targetSurface, logical,
+                taskFit.x() + (source.width() * taskFit.scale() - logical.width() * scale) / 2f,
+                taskFit.y() + source.height() * taskFit.scale() - logical.height() * scale, scale,
+                new Rect(0, cropTop, logical.width(), logical.height()),
+                new WorkspaceImeInsets.Placement(target, app, logical, insetScale));
+    }
+
+    Object windowImeInsets(Object window, Object original) throws ReflectiveOperationException {
+        WindowImePlacement current = windowImePlacement;
+        if (current == null || !current.moved() || current.insets().target() != window || original == null) {
+            return original;
+        }
+        return imeInsets.map(original, current.insets());
+    }
+
+    private void updateWindowImeInsets(WindowImePlacement previous, WindowImePlacement next) {
+        WorkspaceImeInsets.Placement before = previous == null ? null : previous.insets();
+        WorkspaceImeInsets.Placement after = next == null ? null : next.insets();
+        if (Objects.equals(before, after)) return;
+        if (before != null && (after == null || before.target() != after.target())) {
+            imeInsets.notifyChanged(before.target());
+        }
+        if (after != null) {
+            imeInsets.notifyChanged(after.target());
+            Log.d(WorkspaceSystemTaskEngine.TAG, "Workspace IME inset mapped to " + after.app()
+                    + ", scale=" + after.scale());
+        }
+    }
+
+    void clearWindowImePlacement() {
+        WindowImePlacement previous = windowImePlacement;
+        windowImePlacement = null;
+        if (previous == null || !previous.moved()) return;
+        restoreWindowImeSurface(syncTransaction(previous.display()), previous);
+        call(scheduleAnimation, previous.display());
+        updateWindowImeInsets(previous, null);
+    }
+
+    private void restoreWindowImeSurface(SurfaceControl.Transaction transaction, WindowImePlacement placement) {
+        if (!isValid(placement.surface())) return;
+        call(relativePosition, placement.container(), position);
+        transaction.setPosition(placement.surface(), position.x, position.y);
+        WorkspaceSurfaceTransaction.scale(transaction, placement.surface(), 1f);
+        WorkspaceSurfaceTransaction.crop(transaction, placement.surface(), null);
+    }
+
     boolean isInputMethodTouch(float x, float y) {
         if (!(x >= 0f && x < Integer.MAX_VALUE && y >= 0f && y < Integer.MAX_VALUE)) return false;
         Object display = defaultDisplay();
         if (display == null) return false;
+        WindowImePlacement placement = windowImePlacement;
+        if (placement != null && placement.display() == display) {
+            float localX = (x - placement.x()) / placement.scale();
+            float localY = (y - placement.y()) / placement.scale();
+            Rect bounds = placement.logicalBounds();
+            Rect crop = placement.crop();
+            if (localX < crop.left || localY < crop.top || localX >= crop.right || localY >= crop.bottom) return false;
+            int logicalX = bounds.left + (int) localX;
+            int logicalY = bounds.top + (int) localY;
+            return call(findWindow, placement.container(),
+                    (Predicate<Object>) window -> imeContains(window, logicalX, logicalY)) != null;
+        }
         if (windowTouchableRegion != null && imeContainer != null) {
             Object container = call(imeContainer, display);
             return container != null && call(findWindow, container,
@@ -1870,7 +2031,7 @@ final class WorkspacePlatformTasks {
         return id < 0 ? null : call(taskById, root, id, ATTACHED_TASKS_ONLY);
     }
 
-    private Object defaultDisplay() {
+    Object defaultDisplay() {
         return call(displayById, root, Display.DEFAULT_DISPLAY);
     }
 

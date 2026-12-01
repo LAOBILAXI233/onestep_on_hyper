@@ -81,6 +81,7 @@ import android.widget.Toast;
 
 import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
+import androidx.core.view.OneShotPreDrawListener;
 import androidx.recyclerview.widget.DefaultItemAnimator;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
@@ -225,44 +226,54 @@ public class MainActivity extends Activity {
         return true;
     }
 
-    /**
-     * External automation hook (broadcast from OneStepModeReceiver).
-     * TRUE and the legacy toggle action enter OneStep. Exit is handled by the workspace controls.
-     */
-    public static boolean requestOneStepModeFromExternal(Boolean targetMode) {
+    /** Handles commands from app components on the main thread. */
+    static boolean handleExternalWorkspaceCommand(Boolean targetMode) {
         MainActivity activity = defaultDisplayInstance.get();
-        if (activity == null || activity.activityDestroyed) {
-            return false;
+        return activity != null && !activity.activityDestroyed && !activity.isFinishing()
+                && activity.applyExternalWorkspaceCommand(targetMode);
+    }
+
+    private boolean applyExternalWorkspaceCommand(Boolean targetMode) {
+        boolean queued = pendingWorkspaceSide != WorkspaceLaunch.NO_SIDE;
+        boolean opening = !exitAfterWorkspaceHandoff && workspaceTaskHandoffPending;
+        boolean open = multiWindowMode && !exitOneStepPending && !workspaceBackgroundReturnPending;
+        boolean shouldOpen = targetMode != null ? targetMode : !(queued || opening || open);
+        if (shouldOpen) {
+            exitAfterWorkspaceHandoff = false;
+            return activityResumed && (queued || opening || open);
         }
-        activity.runOnUiThread(() -> {
-            if (activity.activityDestroyed) {
-                return;
-            }
-            if (!Boolean.FALSE.equals(targetMode) && !activity.multiWindowMode
-                    && !activity.exitOneStepPending) {
-                activity.enterOneStepMode(false);
-            }
-        });
+        pendingWorkspaceSide = WorkspaceLaunch.NO_SIDE;
+        pendingWorkspaceForeground = null;
+        if (workspaceTaskHandoffPending) {
+            exitAfterWorkspaceHandoff = true;
+        } else if (open) {
+            exitOneStepMode();
+        } else if (queued && !exitOneStepPending && !workspaceBackgroundReturnPending) {
+            cancelGestureEntry();
+        }
         return true;
     }
 
     private static final String STATE_WORKSPACE_SIDE = "workspace.pendingSide";
     private int pendingWorkspaceSide = WorkspaceLaunch.NO_SIDE;
-    private boolean workspaceEntryQueued;
+    private OneShotPreDrawListener workspaceEntryPreDraw;
     private boolean workspaceTaskHandoffPending;
+    private boolean exitAfterWorkspaceHandoff;
     private WorkspaceLaunch.ForegroundTask pendingWorkspaceForeground;
     private boolean workspaceBackgroundReturnPending;
 
+    private boolean canDispatchWorkspaceEntry() {
+        return pendingWorkspaceSide != WorkspaceLaunch.NO_SIDE && activityResumed && !activityDestroyed
+                && workspace != null && !workspaceTaskHandoffPending
+                && !workspaceBackgroundReturnPending && !exitOneStepPending
+                && (workspaceTaskClient == null || !workspaceTaskClient.isConnecting());
+    }
+
     private void scheduleWorkspaceEntry() {
-        if (pendingWorkspaceSide == WorkspaceLaunch.NO_SIDE || workspaceEntryQueued
-                || workspaceTaskHandoffPending || workspaceBackgroundReturnPending
-                || !activityResumed || activityDestroyed || workspace == null
-                || (workspaceTaskClient != null && workspaceTaskClient.isConnecting())) return;
-        workspaceEntryQueued = true;
-        androidx.core.view.OneShotPreDrawListener.add(workspace, () -> {
-            workspaceEntryQueued = false;
-            if (!activityResumed || activityDestroyed || exitOneStepPending || workspaceBackgroundReturnPending
-                    || workspace.getWidth() == 0
+        if (workspaceEntryPreDraw != null || !canDispatchWorkspaceEntry()) return;
+        workspaceEntryPreDraw = OneShotPreDrawListener.add(workspace, () -> {
+            workspaceEntryPreDraw = null;
+            if (!canDispatchWorkspaceEntry() || workspace.getWidth() == 0
                     || workspace.getHeight() == 0) return;
             int side = pendingWorkspaceSide;
             pendingWorkspaceSide = WorkspaceLaunch.NO_SIDE;
@@ -736,6 +747,7 @@ public class MainActivity extends Activity {
     private boolean mainOnLeft = true;
     private boolean multiWindowMode;
     private boolean exitOneStepPending;
+    private Runnable workspaceExitLayoutCompletion;
     private boolean activityDestroyed;
     private volatile boolean activityResumed;
     private boolean activityLifecycleResumed;
@@ -1044,7 +1056,7 @@ public class MainActivity extends Activity {
             }
             if (!multiWindowMode) {
                 View trigger = findCornerTrigger(event.getRawX(), event.getRawY());
-                if (trigger != null) {
+                if (trigger != null && WorkspaceActivation.isGestureLaunchEnabled(this)) {
                     cornerTriggerTracking = true;
                     cornerTriggerFromLeft = trigger == leftCornerTrigger;
                     cornerTriggerDownX = event.getRawX();
@@ -1058,7 +1070,8 @@ public class MainActivity extends Activity {
             }
             return true;
         } else if (cornerTriggerTracking) {
-            if (action == MotionEvent.ACTION_POINTER_DOWN) {
+            if (action == MotionEvent.ACTION_POINTER_DOWN
+                    || !WorkspaceActivation.isGestureLaunchEnabled(this)) {
                 cornerTriggerTracking = false;
             } else if (action == MotionEvent.ACTION_MOVE
                     && CornerTriggerGesturePolicy.matches(
@@ -1408,6 +1421,10 @@ public class MainActivity extends Activity {
     @Override
     protected void onPause() {
         activityLifecycleResumed = false;
+        if (workspaceEntryPreDraw != null) {
+            workspaceEntryPreDraw.removeListener();
+            workspaceEntryPreDraw = null;
+        }
         if (nonDefaultDisplayHomeRelay || directBootHome || !fullHomeInitialized) {
             super.onPause();
             return;
@@ -1436,6 +1453,9 @@ public class MainActivity extends Activity {
         hostedDisplayRotationController.clearLatestRotation();
         pauseMediaMonitoring();
         stopPipMonitoring(true);
+        if (workspaceExitLayoutCompletion != null && windowAnimationController != null) {
+            windowAnimationController.finishNow();
+        }
         releaseWorkspaceForBackground();
         super.onStop();
     }
@@ -2411,6 +2431,7 @@ public class MainActivity extends Activity {
             windowViews[slot].setDividerVisible(multiWindowMode);
         }
 
+        Runnable exitCompletion = workspaceExitLayoutCompletion;
         Runnable layoutFinished = () -> {
             for (int slot = 0; slot < windowCapacity; slot++) {
                 boolean visible = shouldShowWindowSlot(slot);
@@ -2424,11 +2445,16 @@ public class MainActivity extends Activity {
             keepMainPaneSwapControlOnTop();
             if (onAnimationFinished != null) {
                 onAnimationFinished.run();
-            } else {
+            } else if (exitCompletion == null) {
                 scheduleEmbeddedSlotRefresh();
             }
             sideSlotResumeController.resume();
             scheduleBottomGestureLayoutUpdate();
+            // A relayout can replace the exit animation before its callback runs.
+            if (exitCompletion != null && workspaceExitLayoutCompletion == exitCompletion) {
+                workspaceExitLayoutCompletion = null;
+                exitCompletion.run();
+            }
         };
 
         if (!animate || !hasLaidOutWindowFrames()) {
@@ -3188,6 +3214,8 @@ public class MainActivity extends Activity {
         windowViews[slot].setLiveAppVisible(true);
         host.adopt(source, foreground, success -> {
             workspaceTaskHandoffPending = false;
+            boolean exitAfterEntry = exitAfterWorkspaceHandoff;
+            exitAfterWorkspaceHandoff = false;
             if (activityDestroyed) return;
             if (!success) {
                 windowApps[slot] = previous;
@@ -3197,6 +3225,7 @@ public class MainActivity extends Activity {
                 return;
             }
             finishOneStepEntry(true);
+            if (exitAfterEntry) exitOneStepMode();
         });
     }
 
@@ -3342,22 +3371,34 @@ public class MainActivity extends Activity {
         if (activityDestroyed) return;
         pendingWorkspaceSide = WorkspaceLaunch.NO_SIDE;
         pendingWorkspaceForeground = null;
-        hideInternalSettingsPage();
-        if (multiWindowMode) exitOneStepMode();
-        else if (!exitOneStepPending) moveTaskToBack(true);
+        if (multiWindowMode) {
+            exitOneStepMode();
+        } else if (!exitOneStepPending) {
+            hideInternalSettingsPage();
+            moveTaskToBack(true);
+        }
     }
 
     private void exitOneStepMode() {
         if (!multiWindowMode || exitOneStepPending) {
             return;
         }
-        int focused = workspaceInteractiveSlot();
-        if (experimental.enabled()) {
-            int live = findVisibleWorkspaceTaskSlot(focused);
+        int settingsSlot = findInternalSettingsSlot();
+        boolean settingsFocused = settingsSlot == activeMainSlot;
+        if (settingsFocused || experimental.enabled()) {
+            int preferred = settingsFocused ? settingsReturnSlot : workspaceInteractiveSlot();
+            int live = findVisibleWorkspaceTaskSlot(preferred);
             if (live >= 0) chooseMainSlotForExit(live);
         }
         directlyFocusedSlot = -1;
         exitOneStepPending = true;
+        if (settingsSlot >= 0) {
+            OneStepWindowView settingsWindow = windowViews[settingsSlot];
+            resetWindowTransform(settingsWindow);
+            settingsWindow.setAlpha(1f);
+            WorkspaceDiagnostics.info("workspace_exit", "settingsOpen=true targetSlot=" + activeMainSlot);
+        }
+        hideInternalSettingsPage();
         hideLegacyPanel();
         sideSlotResumeController.pause();
         requestPipUndock();
@@ -3367,12 +3408,12 @@ public class MainActivity extends Activity {
         }
         suspendEmbeddedStartsForFullscreen();
         updateEmbeddedRenderingForMode();
-        workspace.postDelayed(this::completeExitOneStepMode,
+        mainHandler.postDelayed(this::completeExitOneStepMode,
                 EXIT_FULLSCREEN_LAYOUT_DELAY_MS);
     }
 
     private void completeExitOneStepMode() {
-        if (!multiWindowMode) {
+        if (activityDestroyed || !multiWindowMode) {
             exitOneStepPending = false;
             return;
         }
@@ -3387,11 +3428,12 @@ public class MainActivity extends Activity {
         applyStatusBarForCurrentMode();
         setTopChromeVisible(false, true);
         updateCornerTriggers();
-        applyWindowLayout(true, () -> {
+        workspaceExitLayoutCompletion = () -> {
             if (activityDestroyed) return;
             if (workspaceTaskClient == null) finishWorkspaceExit(true);
             else returnWorkspaceTasks(focusedHost, this::finishWorkspaceExit);
-        });
+        };
+        applyWindowLayout(activityResumed);
     }
 
     private void finishWorkspaceExit(boolean success) {
@@ -3404,11 +3446,17 @@ public class MainActivity extends Activity {
             setTopChromeVisible(true, true);
             updateCornerTriggers();
             applyWindowLayout(true);
+            scheduleWorkspaceEntry();
             Toast.makeText(this, "窗口暂未归还，请重试", Toast.LENGTH_SHORT).show();
             return;
         }
         resetReturnedWorkspace();
-        moveTaskToBack(true);
+        if (pendingWorkspaceSide == WorkspaceLaunch.NO_SIDE) {
+            moveTaskToBack(true);
+        } else if (pendingWorkspaceForeground == null) {
+            // Returning the focused task can put the host behind it before an explicit reopen.
+            startActivity(WorkspaceLaunch.createIntent(pendingWorkspaceSide));
+        }
     }
 
     private List<Integer> workspaceHistoryOrder() {
@@ -3468,6 +3516,7 @@ public class MainActivity extends Activity {
         clearPendingMainAppStart(pendingMainAppStartSlot);
         setWorkspaceNavigationActive(false);
         multiWindowMode = false;
+        hideInternalSettingsPage();
         sideSlotResumeController.cancel();
         for (int slot = 0; slot < windowCapacity; slot++) {
             if (embeddedHosts[slot] instanceof WorkspaceTaskHost && windowApps[slot] != null) {
@@ -6619,6 +6668,13 @@ public class MainActivity extends Activity {
             @Override public boolean bottomGestureSpacingEnabled() {
                 return bottomGestureSpacingEnabled;
             }
+            @Override public boolean windowImeEnabled() {
+                return settingsStore.isWindowImeEnabled();
+            }
+            @Override public void saveWindowImeEnabled(boolean enabled) {
+                settingsStore.saveWindowImeEnabled(enabled);
+                if (workspaceTaskClient != null) workspaceTaskClient.setWindowImeEnabled(enabled);
+            }
             @Override public boolean verticalWindowLayout() { return verticalWindowLayout; }
             @Override public boolean logRecordingEnabled() { return logRecordingEnabled; }
             @Override public int sideWindowCount() { return selectedSideWindowCount(); }
@@ -6914,7 +6970,7 @@ public class MainActivity extends Activity {
 
     private void showInternalSettingsPage() {
         dumpSlotState("showSettingsPage");
-        if (settingsPanelController == null || activeMainSlot < 0
+        if (!multiWindowMode || exitOneStepPending || settingsPanelController == null || activeMainSlot < 0
                 || activeMainSlot >= windowCapacity || isWindowAnimationRunning()
                 || mainSlotSwitchPendingSlot >= 0 || mainContentReplacementPendingSlot >= 0
                 || pendingMainAppStartSlot >= 0 || pendingInternalSettingsSlot >= 0) {
@@ -6990,7 +7046,7 @@ public class MainActivity extends Activity {
 
     private void hideInternalSettingsPage() {
         pendingInternalSettingsSlot = -1;
-        settingsPanelController.hide();
+        if (settingsPanelController != null) settingsPanelController.hide();
     }
 
     private boolean isInternalSettingsVisible() {
@@ -7488,6 +7544,7 @@ public class MainActivity extends Activity {
                     this::workspaceInteractiveSlot, this::workspaceLaunchCanvas);
             workspaceTaskClient.setPreserveTaskCanvas(experimental.preserveTaskCanvas());
             workspaceTaskClient.setAllWindowsTouch(experimental.allWindowsTouch());
+            workspaceTaskClient.setWindowImeEnabled(settingsStore.isWindowImeEnabled());
         } catch (RuntimeException e) {
             Log.w(TAG, "Workspace window backend is unavailable", e);
             Toast.makeText(this, "Xposed 系统窗口服务不可用", Toast.LENGTH_LONG).show();
@@ -9189,7 +9246,7 @@ public class MainActivity extends Activity {
                         return;
                     }
                     mainContentReplacementPendingSlot = -1;
-                    if (activityDestroyed || slot != activeMainSlot
+                    if (activityDestroyed || !multiWindowMode || exitOneStepPending || slot != activeMainSlot
                             || windowApps[slot] != previousApp) {
                         windowView.setAlpha(1f);
                         return;

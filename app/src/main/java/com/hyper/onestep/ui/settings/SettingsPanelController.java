@@ -37,6 +37,8 @@ public final class SettingsPanelController {
         int topComponentScalePct();
         boolean statusBarSpacingEnabled();
         boolean bottomGestureSpacingEnabled();
+        boolean windowImeEnabled();
+        void saveWindowImeEnabled(boolean enabled);
         boolean verticalWindowLayout();
         boolean logRecordingEnabled();
         int sideWindowCount();

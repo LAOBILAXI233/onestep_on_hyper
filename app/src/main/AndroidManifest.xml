@@ -22,7 +22,7 @@
     <uses-permission android:name="android.permission.INTERNAL_SYSTEM_WINDOW" tools:ignore="ProtectedPermissions" />
     <uses-permission android:name="android.permission.REAL_GET_TASKS" tools:ignore="ProtectedPermissions" />
     <uses-permission android:name="android.permission.START_ACTIVITIES_FROM_BACKGROUND" tools:ignore="ProtectedPermissions" />
-    <!-- Gates the OneStep mode broadcast receiver; shell/root bypass it. -->
+    <!-- Gates the workspace automation entry points. -->
     <permission
         android:name="${applicationId}.permission.CONTROL_ONE_STEP"
         android:protectionLevel="signature" />
@@ -122,6 +122,14 @@
             android:label="@string/shortcut_diagnostics" />
 
         <activity
+            android:name=".WorkspaceCommandActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:noHistory="true"
+            android:permission="${applicationId}.permission.CONTROL_ONE_STEP"
+            android:theme="@android:style/Theme.NoDisplay" />
+
+        <activity
             android:name=".ui.settings.VanStepActivationSettingsActivity"
             android:exported="false"
             android:excludeFromRecents="true" />
@@ -141,6 +149,17 @@
             android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
             <intent-filter>
                 <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+
+        <service
+            android:name=".WorkspaceTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_workspace_tile"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
             </intent-filter>
         </service>
 
