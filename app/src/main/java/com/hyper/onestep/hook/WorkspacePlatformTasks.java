@@ -156,7 +156,6 @@ final class WorkspacePlatformTasks {
     private final Map<Object, FrameState> frames = new IdentityHashMap<>();
     private final Map<Object, SurfaceControl> sinkCrops = new WeakHashMap<>();
     private ToolsLayer promotedTools;
-    private ToolsLayer promotedSharePanel;
     private ToolsLayer promotedDropTarget;
     private ToolsLayer promotedTextPanel;
     private final Map<Object, StatusBarLayer> statusBarLayers = new IdentityHashMap<>();
@@ -789,7 +788,7 @@ final class WorkspacePlatformTasks {
     String systemTouchOwnerAt(float x, float y) {
         if (isSystemUiOverlayTouch(x, y)) return "system_ui";
         if (isInputMethodTouch(x, y)) return "ime";
-        return focusedSharePanelWindow() == null ? null : "share_sheet";
+        return isSharePanelFocused() ? "share_sheet" : null;
     }
 
     private boolean isSystemUiOverlayTouch(float x, float y) {
@@ -1107,22 +1106,32 @@ final class WorkspacePlatformTasks {
     }
 
     boolean isSharePanelFocused() {
-        return focusedSharePanelWindow() != null;
+        Object display = defaultDisplay();
+        return display != null && isSharePanelActivity(read(focusedApp, display));
     }
 
-    private Object focusedSharePanelWindow() {
-        Object display = defaultDisplay();
-        Object activity = display == null ? null : read(focusedApp, display);
-        if (activity == null || !isSystemSharePanel((ComponentName) read(activityComponent, activity))) {
-            return null;
+    boolean isSharePanelActivity(Object activity) {
+        return activity != null && isSystemSharePanel((ComponentName) read(activityComponent, activity));
+    }
+
+    private SurfaceControl workspaceStackAnchor(Object hostRoot) {
+        if (hostRoot == null || !onDefaultDisplay(hostRoot)) return null;
+        Object top = call(topActivity, hostRoot);
+        if (isSharePanelActivity(top)) {
+            Object host = call(rootActivity, hostRoot);
+            if (host != null && HOST.equals(read(activityComponent, host))) {
+                // Put the slots with the underlying workspace activity. The share sheet and
+                // its transition leash keep their original parent and layer.
+                SurfaceControl backdrop = call(surface, host);
+                if (isValid(backdrop)) return backdrop;
+            }
         }
-        Object window = call(activityMainWindow, activity);
-        return window != null && (boolean) call(windowVisible, window) ? window : null;
+        return call(surface, hostRoot);
     }
 
     void stageWorkspaceWindows(Object task, int hostTaskId, int layer) {
         if (taskLayers == null || task != lookup(hostTaskId) || !onDefaultDisplay(task)) return;
-        SurfaceControl anchor = call(surface, call(getRootTask, task));
+        SurfaceControl anchor = workspaceStackAnchor(call(getRootTask, task));
         if (!isValid(anchor)) return;
         promotedTools = stageWorkspaceWindow(workspaceWindow(task, WorkspaceWindowProtocol.TOOLS_WINDOW_TITLE),
                 anchor, layer, promotedTools);
@@ -1130,8 +1139,6 @@ final class WorkspacePlatformTasks {
                 anchor, layer + 1, promotedDropTarget);
         promotedTextPanel = stageWorkspaceWindow(workspaceTextPanelWindow(task),
                 anchor, layer + 2, promotedTextPanel);
-        promotedSharePanel = stageWorkspaceWindow(focusedSharePanelWindow(),
-                anchor, layer + 3, promotedSharePanel);
     }
 
     private ToolsLayer stageWorkspaceWindow(Object window, SurfaceControl anchor, int layer, ToolsLayer previous) {
@@ -1152,11 +1159,9 @@ final class WorkspacePlatformTasks {
         restoreWorkspaceWindow(promotedTools);
         restoreWorkspaceWindow(promotedDropTarget);
         restoreWorkspaceWindow(promotedTextPanel);
-        restoreWorkspaceWindow(promotedSharePanel);
         promotedTools = null;
         promotedDropTarget = null;
         promotedTextPanel = null;
-        promotedSharePanel = null;
     }
 
     private void restoreWorkspaceWindow(ToolsLayer previous) {
@@ -1536,7 +1541,7 @@ final class WorkspacePlatformTasks {
             }
             state.transformed = true;
             Object layerAnchor = task.presentation.layerAnchor;
-            SurfaceControl anchor = onDefaultDisplay(layerAnchor) ? call(surface, layerAnchor) : null;
+            SurfaceControl anchor = workspaceStackAnchor(layerAnchor);
             if (anchor != null && anchor.isValid()) {
                 taskLayers.placeRelative(transaction, target, anchor, layer);
                 state.layered = true;

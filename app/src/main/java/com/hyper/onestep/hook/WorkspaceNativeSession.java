@@ -152,7 +152,7 @@ final class WorkspaceNativeSession {
 
     boolean ownsSystemNavigation() {
         synchronized (platform.lock) {
-            if (!navigationActive || closed || closing) return false;
+            if (!navigationActive || closed || closing || platform.isSharePanelFocused()) return false;
             return platform.isWorkspaceFocused(host, nativeTasks());
         }
     }
@@ -589,6 +589,9 @@ final class WorkspaceNativeSession {
                     : homeRecents == null ? null : homeRecents.desktop;
             Object focused = platform.focusedTask();
             if (focused != null) {
+                if (platform.isSharePanelFocused() && platform.isWorkspaceTask(focused, host, nativeTasks())) {
+                    return true;
+                }
                 for (Slot slot : slots) {
                     if (slot == null || slot.cancelled || slot.confirmationActivity == null) continue;
                     if (focused == platform.activityTask(slot.confirmationActivity)
@@ -859,8 +862,8 @@ final class WorkspaceNativeSession {
                 applyDesktopActivityFrame(launch);
                 return;
             }
-            if (!platform.isWorkspaceHost(task, host)) return;
-            if (navigationActive && !reportedStatusBarLayerError) {
+            if (!navigationActive || !platform.isWorkspaceHost(task, host)) return;
+            if (!reportedStatusBarLayerError) {
                 try {
                     platform.stageWorkspaceStatusBars(task, nativeTasks());
                 } catch (RuntimeException failure) {
@@ -1345,7 +1348,8 @@ final class WorkspaceNativeSession {
                 platform.scheduleAnimation(slot.task);
             }
             if (visibilityChanged) platform.refreshActivityVisibility();
-            if (overview == null && (changedFocus || wasAnimating || visibilityChanged)) {
+            if (overview == null && (changedFocus || wasAnimating || visibilityChanged)
+                    && !platform.isSharePanelFocused()) {
                 if (next != null) platform.focus(next.task);
                 else if (navigationActive && platform.isWorkspaceFocused(host, nativeTasks())) {
                     platform.focusWorkspaceHost(host);
@@ -1541,6 +1545,7 @@ final class WorkspaceNativeSession {
         try {
             clearWindowImePlacement();
             platform.clearWorkspaceStatusBarLayers();
+            platform.clearWorkspaceWindowLayers();
             if (!tasks.isEmpty()) platform.restore(tasks, tasks.contains(focus) ? focus : null, focus == null);
         } catch (RuntimeException failure) {
             Log.e(TAG, "Native workspace could not restore tasks", failure);
@@ -1762,7 +1767,7 @@ final class WorkspaceNativeSession {
                     }
                 }
                 report(slot.index, slot.request, task, null);
-                if (interactive != null) platform.focus(interactive.task);
+                if (interactive != null && !platform.isSharePanelFocused()) platform.focus(interactive.task);
             }
             pending.remove(i);
         }
@@ -2144,6 +2149,7 @@ final class WorkspaceNativeSession {
                 } else {
                     clearWindowImePlacement();
                     platform.clearWorkspaceStatusBarLayers();
+                    platform.clearWorkspaceWindowLayers();
                     orientationSensor.disable();
                     sensorLandscapeRotation = -1;
                 }

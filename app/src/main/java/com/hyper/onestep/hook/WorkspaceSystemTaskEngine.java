@@ -841,6 +841,7 @@ final class WorkspaceSystemTaskEngine extends BroadcastReceiver {
                             return result;
                         }
                         if (launch == null || resultTo.get(activity) != null
+                                || platform.isSharePanelActivity(activity)
                                 || (!fromSender && desktopIconComponent(launch) != null)) {
                             return chain.proceed();
                         }
