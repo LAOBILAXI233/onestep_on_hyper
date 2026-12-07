@@ -108,12 +108,22 @@ public final class WorkspaceTaskHost implements EmbeddedAppHost, WindowAnimation
     }
 
     WorkspaceTaskClient.Reattachment pendingReattachment() {
-        if (!isRestoringHistory() || !canSubmitLaunch()) return null;
-        return new WorkspaceTaskClient.Reattachment(slot, client.newRequest(), reattachTaskId, getScreenBounds());
+        if (!isRestoringHistory() || request != 0 || !client.isConnected()) return null;
+        if (visible()) {
+            return new WorkspaceTaskClient.Reattachment(slot, client.newRequest(), reattachTaskId, getScreenBounds());
+        }
+        if (view.isAttachedToWindow() && client.canParkReattachment()) {
+            return new WorkspaceTaskClient.Reattachment(slot, client.newRequest(), reattachTaskId, new Rect());
+        }
+        return null;
     }
 
     public boolean isRestoringHistory() {
         return reattachTaskId != WorkspaceWindowProtocol.NO_TASK;
+    }
+
+    public void cancelPendingReattachment() {
+        if (isRestoringHistory() && request == 0) clear(false);
     }
 
     void onReattachSubmitted(long id) {

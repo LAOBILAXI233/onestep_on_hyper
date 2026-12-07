@@ -63,6 +63,8 @@ import android.view.LayoutInflater;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
+import android.view.accessibility.AccessibilityEvent;
+import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.ViewGroup;
 import android.view.ViewPropertyAnimator;
 import android.view.ViewParent;
@@ -141,6 +143,7 @@ import com.hyper.onestep.ui.window.SlotShelfAnimationController;
 import com.hyper.onestep.ui.window.StagedSlotResumeController;
 import com.hyper.onestep.ui.window.WindowAnimationController;
 import com.hyper.onestep.ui.window.WorkspaceExperimentalLayout;
+import com.hyper.onestep.ui.window.SideWindowViewport;
 import com.hyper.onestep.ui.window.WindowLayoutCalculator;
 import com.hyper.onestep.ui.window.WindowLayoutModePolicy;
 
@@ -384,6 +387,8 @@ public class MainActivity extends Activity {
     private final Set<String> taskBackedAppInstances = new HashSet<>();
     private final Map<Integer, LauncherApp> pendingShelvedSlots = new LinkedHashMap<>();
     private final List<Integer> sideSlotOrder = new ArrayList<>();
+    private int firstVisibleSideSlot;
+    private boolean supportsParkedSideWindows;
     private int windowCapacity = WorkspaceWindowProtocol.NORMAL_TASK_CAPACITY;
     private WorkspaceExperimentalSettings.Config experimental = WorkspaceExperimentalSettings.defaults();
     private final ArrayDeque<RoutedAppLaunch> pendingCrossAppRoutes = new ArrayDeque<>();
@@ -1963,6 +1968,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         hideLegacyPanel();
+        if (settingsPanelController != null) settingsPanelController.dispose();
         setWorkspaceNavigationActive(false);
         activityDestroyed = true;
         cancelDragShareTargetQuery();
@@ -2283,7 +2289,7 @@ public class MainActivity extends Activity {
         oneStepBackgroundView.setBlurEnabled(settingsStore.isBackgroundBlurEnabled());
         root.addView(oneStepBackgroundView, matchFrame());
 
-        workspace = new FrameLayout(this);
+        workspace = new WorkspaceFrame();
         workspace.setBackgroundColor(Color.TRANSPARENT);
         workspace.setClipChildren(true);
         workspace.setClipToPadding(true);
@@ -2481,7 +2487,7 @@ public class MainActivity extends Activity {
 
     private boolean shouldShowWindowSlot(int slot) {
         if (shouldExpandWorkspaceSettings() && slot != activeMainSlot) return false;
-        return isWindowSlotEnabled(slot) && !embeddedSlotClosing[slot]
+        return isSlotInViewport(slot) && !embeddedSlotClosing[slot]
                 && (multiWindowMode || slot == activeMainSlot);
     }
 
@@ -2517,7 +2523,7 @@ public class MainActivity extends Activity {
     }
 
     private Rect[] calculateWindowRects() {
-        Rect[] frames = calculateBaseWindowRects(multiWindowMode);
+        Rect[] frames = calculateBaseWindowRects(multiWindowMode, true);
         Rect area = workspaceWindowArea();
         if (!multiWindowMode || !experimental.enabled() || area.isEmpty()) return frames;
         if (shouldExpandWorkspaceSettings()) {
@@ -2554,13 +2560,15 @@ public class MainActivity extends Activity {
         } else {
             positions.add(layoutFirstMainSlot());
             if (secondMainSlot >= 0) positions.add(layoutSecondMainSlot());
-            positions.addAll(sideSlotOrder.subList(0, getVisibleSideWindowCount()));
+            positions.addAll(sideSlotOrder.subList(0, getSideWindowCount()));
         }
         return positions;
     }
 
-    private Rect[] calculateBaseWindowRects(boolean multiWindow) {
+    private Rect[] calculateBaseWindowRects(boolean multiWindow, boolean useViewport) {
         int contentHeight = workspace.getHeight() - getBottomGestureSpacingHeight();
+        List<Integer> visibleSides = useViewport ? visibleSideSlots()
+                : sideSlotOrder.subList(0, getSideWindowCount());
         Rect[] frames = WindowLayoutCalculator.calculate(
                 windowCapacity,
                 workspace.getWidth(),
@@ -2572,8 +2580,8 @@ public class MainActivity extends Activity {
                 activeMainSlot,
                 layoutFirstMainSlot(),
                 layoutSecondMainSlot(),
-                sideSlotOrder,
-                getVisibleSideWindowCount(),
+                visibleSides,
+                visibleSides.size(),
                 mainOnLeft,
                 dp(3));
         if (!multiWindow || !experimental.enabled() || workspace.getWidth() <= 0 || contentHeight <= 0) {
@@ -2582,9 +2590,9 @@ public class MainActivity extends Activity {
         Rect area = workspaceWindowArea();
         if (experimental.tiled() || experimental.custom()) {
             WorkspaceExperimentalLayout.placeGrid(frames, area, experimentalLayoutSlots(), dp(2));
-        } else if (getVisibleSideWindowCount() > MAX_SIDE_WINDOWS) {
+        } else if (visibleSides.size() > MAX_SIDE_WINDOWS) {
             WorkspaceExperimentalLayout.placeExtendedSplit(frames, area, layoutFirstMainSlot(),
-                    layoutSecondMainSlot(), sideSlotOrder.subList(0, getVisibleSideWindowCount()),
+                    layoutSecondMainSlot(), visibleSides,
                     verticalWindowLayout, mainOnLeft,
                     workspace.getWidth() / (float) Math.max(1, workspace.getHeight()), dp(2));
         }
@@ -2595,7 +2603,7 @@ public class MainActivity extends Activity {
         return multiWindowMode && experimental.enabled()
                 && (experimental.allWindowsTouch() || experimental.tiled() || experimental.custom()
                 || !experimental.bounds().isEmpty()
-                || getVisibleSideWindowCount() > MAX_SIDE_WINDOWS)
+                || getSideWindowCount() > MAX_SIDE_WINDOWS)
                 && (isInternalSettingsSlot(activeMainSlot) || pendingInternalSettingsSlot == activeMainSlot);
     }
 
@@ -2745,7 +2753,7 @@ public class MainActivity extends Activity {
 
     private boolean hasLaidOutWindowFrames() {
         for (int slot = 0; slot < windowCapacity; slot++) {
-            if (!isWindowSlotEnabled(slot)) {
+            if (!isSlotInViewport(slot)) {
                 continue;
             }
             OneStepWindowView windowView = windowViews[slot];
@@ -2874,8 +2882,43 @@ public class MainActivity extends Activity {
         workspace.invalidate();
     }
 
-    private int getVisibleSideWindowCount() {
+    private int getSideWindowCount() {
         return Math.min(selectedSideWindowCount(), sideSlotOrder.size());
+    }
+
+    private boolean scrollsSideWindows() {
+        return experimental.scrollSideWindows() && experimental.canScrollSideWindows()
+                && supportsParkedSideWindows && getSideWindowCount() > DEFAULT_SIDE_WINDOWS;
+    }
+
+    private List<Integer> visibleSideSlots() {
+        int count = getSideWindowCount();
+        boolean scrolls = scrollsSideWindows();
+        return SideWindowViewport.visibleSlots(sideSlotOrder, scrolls ? firstVisibleSideSlot : 0,
+                count, scrolls ? DEFAULT_SIDE_WINDOWS : count);
+    }
+
+    private boolean isSlotInViewport(int slot) {
+        return isMainPaneSlot(slot) || visibleSideSlots().contains(slot);
+    }
+
+    private boolean setFirstVisibleSideSlot(int first) {
+        int next = SideWindowViewport.clamp(first, getSideWindowCount(), DEFAULT_SIDE_WINDOWS);
+        if (next == firstVisibleSideSlot) return false;
+        firstVisibleSideSlot = next;
+        settingsStore.saveSideWindowScroll(next);
+        return true;
+    }
+
+    private boolean revealSideSlot(int position) {
+        return scrollsSideWindows() && position >= 0 && position < getSideWindowCount()
+                && setFirstVisibleSideSlot(SideWindowViewport.reveal(
+                        SideWindowViewport.clamp(firstVisibleSideSlot, getSideWindowCount(), DEFAULT_SIDE_WINDOWS),
+                        position, getSideWindowCount(), DEFAULT_SIDE_WINDOWS));
+    }
+
+    private boolean isSideRailHorizontal() {
+        return verticalWindowLayout && secondMainSlot < 0;
     }
 
     private int selectedSideWindowCount() {
@@ -2883,7 +2926,7 @@ public class MainActivity extends Activity {
     }
 
     private int getEnabledWindowCount() {
-        return (secondMainSlot >= 0 ? 2 : 1) + getVisibleSideWindowCount();
+        return (secondMainSlot >= 0 ? 2 : 1) + getSideWindowCount();
     }
 
     private boolean isWindowSlotEnabled(int slot) {
@@ -2891,7 +2934,109 @@ public class MainActivity extends Activity {
             return true;
         }
         int sideIndex = sideSlotOrder.indexOf(slot);
-        return sideIndex >= 0 && sideIndex < getVisibleSideWindowCount();
+        return sideIndex >= 0 && sideIndex < getSideWindowCount();
+    }
+
+    private final class WorkspaceFrame extends FrameLayout {
+        private final Rect hit = new Rect();
+        private float downX;
+        private float downY;
+        private boolean horizontal;
+        private boolean tracking;
+
+        WorkspaceFrame() { super(MainActivity.this); }
+
+        private boolean canScrollSideRail() {
+            return multiWindowMode && scrollsSideWindows() && !exitOneStepPending && !activityDestroyed
+                    && !workspaceTaskHandoffPending && !isWindowAnimationRunning() && !isWindowSwitchInputGated()
+                    && pendingMainAppStartSlot < 0 && !isInternalSettingsVisible();
+        }
+
+        private boolean moveViewport(int step) {
+            if (step == 0 || !canScrollSideRail()) return false;
+            int current = SideWindowViewport.clamp(firstVisibleSideSlot, getSideWindowCount(), DEFAULT_SIDE_WINDOWS);
+            int next = SideWindowViewport.clamp(current + step, getSideWindowCount(), DEFAULT_SIDE_WINDOWS);
+            if (next == current || !setFirstVisibleSideSlot(next)) return false;
+            applyWindowLayout(false);
+            sendAccessibilityEvent(AccessibilityEvent.TYPE_VIEW_SCROLLED);
+            return true;
+        }
+
+        private int scrollStep(MotionEvent event, float threshold) {
+            float dx = event.getX() - downX;
+            float dy = event.getY() - downY;
+            return SideWindowViewport.swipeStep(horizontal ? dx : dy, horizontal ? dy : dx, threshold);
+        }
+
+        @Override public boolean onInterceptTouchEvent(MotionEvent event) {
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN -> {
+                    tracking = false;
+                    if (!canScrollSideRail()) break;
+                    downX = event.getX();
+                    downY = event.getY();
+                    horizontal = isSideRailHorizontal();
+                    for (int slot : visibleSideSlots()) {
+                        View view = windowViews[slot];
+                        if (view.getVisibility() != View.VISIBLE) continue;
+                        view.getHitRect(hit);
+                        if (hit.contains((int) downX, (int) downY)) {
+                            tracking = true;
+                            break;
+                        }
+                    }
+                }
+                case MotionEvent.ACTION_MOVE -> {
+                    if (tracking && canScrollSideRail()) {
+                        int slop = ViewConfiguration.get(getContext()).getScaledTouchSlop();
+                        if (scrollStep(event, slop) != 0) return true;
+                        float dx = event.getX() - downX;
+                        float dy = event.getY() - downY;
+                        if (SideWindowViewport.swipeStep(horizontal ? dy : dx, horizontal ? dx : dy, slop) != 0) {
+                            tracking = false;
+                        }
+                    }
+                }
+                case MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> tracking = false;
+                default -> { }
+            }
+            return super.onInterceptTouchEvent(event);
+        }
+
+        @Override public boolean onTouchEvent(MotionEvent event) {
+            if (!tracking) return super.onTouchEvent(event);
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_UP -> {
+                    tracking = false;
+                    moveViewport(scrollStep(event, dp(24)));
+                }
+                case MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> tracking = false;
+                default -> { }
+            }
+            return true;
+        }
+
+        @Override public void requestDisallowInterceptTouchEvent(boolean disallowIntercept) {
+            if (!disallowIntercept || !tracking) super.requestDisallowInterceptTouchEvent(disallowIntercept);
+        }
+
+        @Override public void onInitializeAccessibilityNodeInfo(AccessibilityNodeInfo info) {
+            super.onInitializeAccessibilityNodeInfo(info);
+            if (!canScrollSideRail()) return;
+            info.setScrollable(true);
+            int count = getSideWindowCount();
+            int first = SideWindowViewport.clamp(firstVisibleSideSlot, count, DEFAULT_SIDE_WINDOWS);
+            if (first > 0) info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_BACKWARD);
+            if (first + DEFAULT_SIDE_WINDOWS < count) {
+                info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD);
+            }
+        }
+
+        @Override public boolean performAccessibilityAction(int action, Bundle arguments) {
+            if (action == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD && moveViewport(1)) return true;
+            if (action == AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD && moveViewport(-1)) return true;
+            return super.performAccessibilityAction(action, arguments);
+        }
     }
 
     private void configureWindowPivot(View view, Rect currentRect, Rect targetRect) {
@@ -3263,6 +3408,7 @@ public class MainActivity extends Activity {
         int existing = workspaceDesktopSlot();
         if (existing >= 0 || workspaceTaskClient == null) return existing;
         int slot = findEmptySideSlot();
+        if (slot >= 0 && !isSlotInViewport(slot)) slot = -1;
         if (slot < 0) slot = findEmptyInactiveMainSlot();
         if (slot < 0 && !hasWindowContent(activeMainSlot)) slot = activeMainSlot;
         if (slot < 0) return -1;
@@ -3348,7 +3494,7 @@ public class MainActivity extends Activity {
         ensureWorkspaceDesktop();
         List<Integer> pendingSlots = new ArrayList<>();
         for (int slot : sideSlotOrder) {
-            if (isWindowSlotEnabled(slot) && !isMainPaneSlot(slot)) {
+            if (isSlotInViewport(slot) && !isMainPaneSlot(slot)) {
                 if (embeddedHosts[slot] instanceof WorkspaceTaskHost host && host.isRestoringHistory()) continue;
                 pendingSlots.add(slot);
             }
@@ -3519,7 +3665,9 @@ public class MainActivity extends Activity {
         hideInternalSettingsPage();
         sideSlotResumeController.cancel();
         for (int slot = 0; slot < windowCapacity; slot++) {
-            if (embeddedHosts[slot] instanceof WorkspaceTaskHost && windowApps[slot] != null) {
+            if (embeddedHosts[slot] instanceof WorkspaceTaskHost host) {
+                host.cancelPendingReattachment();
+                if (windowApps[slot] == null) continue;
                 windowApps[slot] = null;
                 windowViews[slot].setLiveAppVisible(false);
             }
@@ -6177,6 +6325,7 @@ public class MainActivity extends Activity {
         bottomGestureSpacingEnabled = settings.bottomGestureSpacingEnabled;
         verticalWindowLayout = settings.verticalWindowLayout;
         sideWindowCount = settings.sideWindowCount;
+        firstVisibleSideSlot = settingsStore.loadSideWindowScroll();
         int legacyCount = WorkspaceExperimentalSettings.legacyWindowCount(this);
         if (legacyCount > 0) {
             if (experimental.enabled()) {
@@ -6712,7 +6861,7 @@ public class MainActivity extends Activity {
                 return area.width() / (float) Math.max(1, area.height());
             }
             @Override public List<Rect> workspaceLayoutDefaults() {
-                return WorkspaceExperimentalLayout.normalizedFrames(calculateBaseWindowRects(true),
+                return WorkspaceExperimentalLayout.normalizedFrames(calculateBaseWindowRects(true, false),
                         workspaceWindowArea(), experimentalLayoutSlots());
             }
             @Override public void applyExperimentalWorkspace(WorkspaceExperimentalSettings.Config config) {
@@ -7525,6 +7674,20 @@ public class MainActivity extends Activity {
         try {
             workspaceTaskClient = new WorkspaceTaskClient(this, getTaskId(), workspace,
                     () -> {
+                        boolean parkingSupported = workspaceTaskClient != null
+                                && workspaceTaskClient.supportsParkedReattachment();
+                        if (supportsParkedSideWindows != parkingSupported) {
+                            supportsParkedSideWindows = parkingSupported;
+                            if (experimental.scrollSideWindows() && multiWindowMode && !exitOneStepPending) {
+                                applyWindowLayout(false);
+                            }
+                        }
+                        if (multiWindowMode && !exitOneStepPending && !workspaceTaskHandoffPending
+                                && workspaceTaskClient != null && workspaceTaskClient.isConnected()
+                                && workspaceTaskClient.historySize() > 0) {
+                            restoreReturnedWorkspaceTasks();
+                            ensureWorkspaceDesktop();
+                        }
                         for (int slot = 0; slot < windowViews.length; slot++) {
                             if (windowViews[slot] != null && embeddedHosts[slot] instanceof WorkspaceTaskHost) {
                                 windowViews[slot].refreshEmbeddedContentVisibility();
@@ -9102,6 +9265,7 @@ public class MainActivity extends Activity {
             return;
         }
         windowApps[slot] = app;
+        if (multiWindowMode && revealSideSlot(sideSlotOrder.indexOf(slot))) applyWindowLayout(false);
         renderWindows();
         syncEmbeddedSlot(slot);
         if (animateAppearance) {
@@ -9895,6 +10059,13 @@ public class MainActivity extends Activity {
     private int getSideDismissDirection() {
         WorkspaceExperimentalSettings.Swipe swipe = experimental.enabled() ? experimental.swipe()
                 : WorkspaceExperimentalSettings.Swipe.AUTO;
+        if (scrollsSideWindows()) {
+            boolean configuredVertical = swipe == WorkspaceExperimentalSettings.Swipe.UP
+                    || swipe == WorkspaceExperimentalSettings.Swipe.DOWN;
+            if (swipe == WorkspaceExperimentalSettings.Swipe.AUTO || configuredVertical != isSideRailHorizontal()) {
+                return isSideRailHorizontal() || !isSideRailOnLeft() ? 1 : -1;
+            }
+        }
         return switch (swipe) {
             case LEFT, UP -> -1;
             case RIGHT, DOWN -> 1;
@@ -9903,6 +10074,7 @@ public class MainActivity extends Activity {
     }
 
     private boolean isDismissSwipeVertical() {
+        if (scrollsSideWindows()) return isSideRailHorizontal();
         WorkspaceExperimentalSettings.Swipe swipe = experimental.enabled() ? experimental.swipe()
                 : WorkspaceExperimentalSettings.Swipe.AUTO;
         return switch (swipe) {
@@ -10229,6 +10401,7 @@ public class MainActivity extends Activity {
         if (sideIndex < 0) {
             return false;
         }
+        revealSideSlot(sideIndex);
         sideSlotOrder.set(sideIndex, oldMainSlot);
         if (oldMainSlot == firstMainSlot) {
             firstMainSlot = newMainSlot;
@@ -10311,6 +10484,7 @@ public class MainActivity extends Activity {
         if (shouldUseDualMain == dualMainLayout) {
             return false;
         }
+        int firstSide = scrollsSideWindows() ? visibleSideSlots().get(0) : -1;
         dualMainLayout = shouldUseDualMain;
         mainPanesSwapped = false;
         if (shouldUseDualMain) {
@@ -10328,6 +10502,10 @@ public class MainActivity extends Activity {
             }
         }
         normalizeSideSlotOrder();
+        if (firstSide >= 0) {
+            int position = sideSlotOrder.indexOf(firstSide);
+            if (position >= 0) setFirstVisibleSideSlot(position);
+        }
         for (int slot = 0; slot < windowViews.length; slot++) {
             if (windowViews[slot] != null) {
                 windowViews[slot].setMainWindowMode(isMainPaneSlot(slot));
@@ -10770,11 +10948,15 @@ public class MainActivity extends Activity {
     }
 
     private int readTaskUserId(Object taskInfo) {
-        try {
-            return taskInfo.getClass().getField("userId").getInt(taskInfo);
-        } catch (ReflectiveOperationException | RuntimeException e) {
-            return android.os.Process.myUserHandle().hashCode();
+        // API 37 blocks this field in the app process. The workspace service supplies real task user IDs.
+        if (Build.VERSION.SDK_INT < 37) {
+            try {
+                return taskInfo.getClass().getField("userId").getInt(taskInfo);
+            } catch (ReflectiveOperationException | RuntimeException ignored) {
+                // Fall back to the app's user for the restricted ActivityManager task list.
+            }
         }
+        return android.os.Process.myUserHandle().hashCode();
     }
 
     private String componentKey(ComponentName componentName) {
@@ -10839,15 +11021,17 @@ public class MainActivity extends Activity {
     }
 
     private int findEmptySideSlot() {
+        int offscreen = -1;
         for (int slot : sideSlotOrder) {
             if (isWindowSlotEnabled(slot) && windowApps[slot] == null
                     && !isInternalSettingsSlot(slot)
                     && !isPendingInternalSettingsSlot(slot)
                     && !embeddedSlotClosing[slot]) {
-                return slot;
+                if (isSlotInViewport(slot)) return slot;
+                if (offscreen < 0) offscreen = slot;
             }
         }
-        return -1;
+        return offscreen;
     }
 
     private int findEmptyInactiveMainSlot() {

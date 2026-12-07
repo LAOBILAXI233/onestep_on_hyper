@@ -24,6 +24,7 @@
 - **打开工作台**。从支持的全屏应用触发时，当前应用会顺着手势缩进主窗。从系统桌面触发时，有空位就把桌面带进来。也可以点 VanStep 图标打开工作台。
 - **用磁贴打开**。在快捷设置编辑页添加 VanStep 磁贴，点一下就能打开工作台。只想用图标、磁贴或命令启动时，可以在 VanStep 设置里关闭「手势启动」。
 - **切换应用**。点顶部应用栏可以打开应用，点侧窗可以把它换到主窗。应用列表支持置顶、手动排序和按使用频率排序。把侧窗往外滑，任务就会退到后台，之后还能从系统最近任务接着用。
+- **滚动副窗**。默认分栏布局下，可在「实验性功能」开启「滚动副窗」。当小窗数量超过三个，沿副窗栏滑动可以查看其余任务。普通退出后，重新进入会恢复仍可用的任务和滚动位置。「解锁更多小窗口」可以把槽位上限提高到 20 个。
 - **拖图、拖文件**。顶部有「最近媒体」「近期文件」和「剪贴板」。把条目拖到应用图标上就能分享，拖到窗口里则会尝试在该窗口打开。命中分享目标时会有震动反馈。
 - **长按提取文字和图片**。开启「拖拽分享」后，长按可识别的内容即可提取。文字可以先在分词界面选好，再长按拖到窗口或分享目标。拖动时可以预览内容。
 - **切到播放器**。左右滑动顶部组件，可以在播放器和三个快捷入口之间切换。播放器支持播放、暂停和切歌，下次打开还会记得上次停在哪一页。
@@ -89,6 +90,7 @@ VanStep 从 [SmartisanTech/packages_apps_OneStep](https://github.com/SmartisanTe
 - [HyperDragShare](https://github.com/Leaf-lsgtky/HyperDragShare) 为分词、拖拽分享和拖动预览打下了基础。
 - [LSPosed](https://github.com/LSPosed/LSPosed) 和 [libxposed](https://github.com/libxposed/api) 提供了系统框架和桌面进程的 Hook 接口。
 - [OneStep4](https://github.com/SangLuoCN/OneStep4) 提供了实现思路。[smartisan-launcher-maintained](https://github.com/rianlu/smartisan-launcher-maintained) 为旧版集成提供了锤子桌面的维护源码。
+- 感谢 JIUSIS 的 MiStep 为 VanStep 的 HyperOS 4 兼容性排查和真机验证提供参考。[MiStep 项目](https://github.com/JIUSIS/MiStep)
 - 设置页使用 [Miuix](https://github.com/compose-miuix-ui/miuix)。底部悬浮栏、卡片和状态标签参考了 [SukiSU-Ultra](https://github.com/SukiSU-Ultra/SukiSU-Ultra) 的管理界面。液态玻璃效果基于 [AndroidLiquidGlass](https://github.com/Kyant0/AndroidLiquidGlass)。
 - 部分图标来自 [Lucide](https://lucide.dev)。
 

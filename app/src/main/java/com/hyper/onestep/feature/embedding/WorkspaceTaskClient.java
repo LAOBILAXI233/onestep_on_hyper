@@ -13,6 +13,7 @@ import android.os.IBinder;
 import android.os.Looper;
 import android.os.Process;
 import android.os.RemoteException;
+import android.os.SystemClock;
 import android.os.UserHandle;
 import android.util.Log;
 import android.view.MotionEvent;
@@ -20,6 +21,7 @@ import android.view.View;
 import android.view.ViewTreeObserver;
 
 import com.hyper.onestep.feature.logging.HookTrialProfiles;
+import com.hyper.onestep.feature.logging.WorkspaceDiagnostics;
 import com.hyper.onestep.feature.tasks.IWorkspaceRecentsCallback;
 import com.hyper.onestep.feature.tasks.IWorkspaceWindowClient;
 import com.hyper.onestep.feature.tasks.IWorkspaceWindowControl;
@@ -69,7 +71,9 @@ public final class WorkspaceTaskClient implements AutoCloseable {
     private final int[] rootLocation = new int[2];
     private volatile IWorkspaceWindowControl control;
     private IBinder.DeathRecipient controlDeath;
+    private boolean parkedReattachment;
     private int connectionAttempts;
+    private long connectionStartedAt;
     private long nextRequest;
     private long returnRequest;
     private Consumer<Boolean> returnResult;
@@ -242,14 +246,18 @@ public final class WorkspaceTaskClient implements AutoCloseable {
         boolean legacy = Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE;
         String transport = legacy ? "provider" : "broadcast";
         if (connectionAttempts == 0) {
+            connectionStartedAt = SystemClock.elapsedRealtime();
+            logConnection("connect_started", "transport=" + transport + " sdk=" + Build.VERSION.SDK_INT);
             Log.i(TAG, "Connecting workspace host #" + hostTaskId + " via " + transport
                     + " on SDK " + Build.VERSION.SDK_INT);
         }
-        if (connectionAttempts++ >= MAX_CONNECTION_ATTEMPTS) {
+        if (connectionAttempts >= MAX_CONNECTION_ATTEMPTS) {
+            logConnection("connect_timed_out", "transport=" + transport);
             Log.w(TAG, "Workspace handshake timed out for host #" + hostTaskId + " via " + transport);
             stateChanged.run();
             return;
         }
+        connectionAttempts++;
         if (!legacy) {
             Bundle extras = new Bundle();
             extras.putBinder(WorkspaceWindowProtocol.CLIENT, callback.asBinder());
@@ -261,6 +269,11 @@ public final class WorkspaceTaskClient implements AutoCloseable {
             WorkspaceHostedTaskProvider.requestLegacyConnection(context, hostTaskId, callback.asBinder());
         }
         handler.postDelayed(connectRetry, CONNECT_RETRY_MS);
+    }
+
+    private void logConnection(String stage, String detail) {
+        WorkspaceDiagnostics.startup("app", stage, "host=" + hostTaskId + " attempts=" + connectionAttempts
+                + " durationMs=" + (SystemClock.elapsedRealtime() - connectionStartedAt) + " " + detail);
     }
 
     public void retryIfDisconnected() {
@@ -282,17 +295,24 @@ public final class WorkspaceTaskClient implements AutoCloseable {
         try {
             channel.asBinder().linkToDeath(death, 0);
         } catch (RemoteException e) {
+            logConnection("connect_channel_lost", "callback=received");
             Log.w(TAG, "Workspace channel closed during connection", e);
             return;
         }
         control = channel;
         controlDeath = death;
+        try {
+            parkedReattachment = channel.supportsParkedReattachment();
+        } catch (RemoteException | RuntimeException ignored) {
+            // Older loaded backends can restore a task once its slot is visible.
+        }
         this.history = List.copyOf(history);
         handler.removeCallbacks(connectRetry);
         if (preserveTaskCanvas) send(channel, remote -> remote.setPreserveTaskCanvas(true));
         if (allWindowsTouch) send(channel, remote -> remote.setAllWindowsTouch(true));
         if (windowImeEnabled) send(channel, remote -> remote.setWindowImeEnabled(true));
         if (navigationActive) send(channel, remote -> remote.setNavigationActive(true));
+        logConnection("connect_confirmed", "callback=accepted");
         Log.i(TAG, "Native workspace connected for host #" + hostTaskId);
         HookTrialProfiles.restore(context);
         stateChanged.run();
@@ -321,6 +341,7 @@ public final class WorkspaceTaskClient implements AutoCloseable {
         if (control != null && controlDeath != null) control.asBinder().unlinkToDeath(controlDeath, 0);
         controlDeath = null;
         control = null;
+        parkedReattachment = false;
         desktopLaunchTickets.clear();
         lastFrame.count = 0;
     }
@@ -569,7 +590,7 @@ public final class WorkspaceTaskClient implements AutoCloseable {
                 request = task.requestId();
             }
         }
-        if (length == 0) {
+        if (length == 0 && !isConnected()) {
             result.accept(true);
             return;
         }
@@ -641,6 +662,12 @@ public final class WorkspaceTaskClient implements AutoCloseable {
     }
 
     record Reattachment(int slot, long request, int taskId, Rect frame) {}
+
+    boolean canParkReattachment() {
+        return supportsParkedReattachment() && navigationActive && returnRequest == 0;
+    }
+
+    public boolean supportsParkedReattachment() { return control != null && parkedReattachment; }
 
     private void submitReattachments(List<Reattachment> entries) {
         int count = entries.size();

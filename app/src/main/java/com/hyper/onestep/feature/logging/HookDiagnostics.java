@@ -27,6 +27,9 @@ public final class HookDiagnostics {
     private static final String GESTURE_ACTIVATION = "gestureActivation";
     private static final String TAG = "VanStepCompat";
     public static final String FRAMEWORK = "framework";
+    public static final String PROCESS_IDENTITY = "processIdentity";
+    public static final String SURFACE_CALLBACK = "surfaceCallback";
+    public static final String CONNECTION_RESULT = "connectionResult";
     public static final String REPAIR_DETAIL = "repairDetail";
     public static final String REPAIR_READY = "repairNewlyReady";
     public static final String COLOR_OS_NAVIGATION = "colorOsNavigationProfile";

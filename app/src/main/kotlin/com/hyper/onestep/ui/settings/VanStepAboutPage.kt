@@ -129,6 +129,11 @@ private val VAN_STEP_REPO_SECTIONS = listOf(
                 "拖拽能力实现",
                 "https://github.com/Leaf-lsgtky/HyperDragShare/tree/main",
             ),
+            VanStepRepoLink(
+                "MiStep",
+                "感谢 JIUSIS · HyperOS 4 兼容性与真机验证参考",
+                "https://github.com/JIUSIS/MiStep",
+            ),
         ),
     ),
     VanStepRepoSection(

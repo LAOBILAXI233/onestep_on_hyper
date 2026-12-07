@@ -157,6 +157,11 @@ internal fun VanStepExperimentalPage(page: OneStepSettingsPage, onBack: () -> Un
                         onClick = { showLayoutChoices = true })
                     SwitchPreference(title = "全窗口触摸", summary = "直接点击和滑动各应用窗口",
                         checked = config.directTouch(), onCheckedChange = { apply(config.directTouch(it)) })
+                    SwitchPreference(title = "滚动副窗",
+                        summary = if (config.canScrollSideWindows()) "沿副窗栏滑动切换可见小窗，朝外滑动把任务移到后台"
+                        else "使用默认分栏布局并关闭全窗口触摸后可用",
+                        checked = config.scrollSideWindows(), enabled = config.canScrollSideWindows(),
+                        onCheckedChange = { apply(config.scrollSideWindows(it)) })
                     ArrowPreference(title = "编辑窗口位置和大小",
                         summary = layoutName(config.layout()),
                         onClick = { editBounds = true })

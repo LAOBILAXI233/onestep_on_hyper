@@ -58,6 +58,7 @@ public final class OneStepSettingsStore {
             "media_player_default_applied";
     private static final String PREF_VERTICAL_WINDOW_LAYOUT = "vertical_window_layout";
     private static final String PREF_SIDE_WINDOW_COUNT = "side_window_count";
+    private static final String PREF_SIDE_WINDOW_SCROLL = "side_window_scroll";
     private static final String PREF_TOP_NAV_VERTICAL_MARGIN_SCALE =
             "top_nav_vertical_margin_scale";
     private static final String PREF_TOP_NAV_HEIGHT_SCALE = "top_nav_height_scale";
@@ -99,6 +100,14 @@ public final class OneStepSettingsStore {
 
     public int shelvedTaskId(String instanceKey) {
         return shelvedTaskPreferences.getInt(instanceKey, -1);
+    }
+
+    public int loadSideWindowScroll() {
+        return preferences.getInt(PREF_SIDE_WINDOW_SCROLL, 0);
+    }
+
+    public void saveSideWindowScroll(int firstVisible) {
+        preferences.edit().putInt(PREF_SIDE_WINDOW_SCROLL, firstVisible).apply();
     }
 
     public boolean saveShelvedTask(String instanceKey, int taskId) {

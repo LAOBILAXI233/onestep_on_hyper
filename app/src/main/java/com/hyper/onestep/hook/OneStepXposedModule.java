@@ -3,8 +3,10 @@ package com.hyper.onestep.hook;
 import android.content.Context;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Process;
 import android.util.Log;
 
+import com.hyper.onestep.BuildConfig;
 import com.hyper.onestep.feature.logging.HookDiagnostics;
 import com.hyper.onestep.feature.logging.WorkspaceDiagnostics;
 import com.hyper.onestep.feature.tasks.WorkspaceLauncherProfile;
@@ -21,6 +23,7 @@ import io.github.libxposed.api.XposedModule;
 public final class OneStepXposedModule extends XposedModule {
     private static final String TAG = "VanStepXposed";
     private static final String HOME = WorkspaceWindowProtocol.HOME;
+    private String launcherProcess;
     private ClassLoader systemServerLoader;
     private ClassLoader homeLoader;
     private WorkspaceSystemTaskEngine taskEngine;
@@ -37,7 +40,12 @@ public final class OneStepXposedModule extends XposedModule {
 
     @Override
     public void onModuleLoaded(ModuleLoadedParam param) {
+        if (!param.isSystemServer() && WorkspaceLauncherProfile.supports(param.getProcessName())) {
+            launcherProcess = param.getProcessName();
+        }
         if (param.isSystemServer() || WorkspaceLauncherProfile.supports(param.getProcessName())) {
+            WorkspaceDiagnostics.startup(param.isSystemServer() ? "system_server" : param.getProcessName(),
+                    "module_loaded", moduleIdentity());
             log(Log.INFO, TAG, "Workspace module loaded in " + param.getProcessName()
                     + ", API " + getApiVersion());
         }
@@ -51,13 +59,12 @@ public final class OneStepXposedModule extends XposedModule {
 
     @Override
     public void onPackageReady(PackageReadyParam param) {
-        if (!param.isFirstPackage()) return;
-        if (WorkspaceLauncherProfile.supports(param.getPackageName())
-                && param.getPackageName().equals(android.app.Application.getProcessName())) {
-            homePackage = param.getPackageName();
-            homeLoader = param.getClassLoader();
-            installHome(List.of());
-        }
+        // PackageReady can run before ActivityThread has published its bound application.
+        if (homeLoader != null || !param.getPackageName().equals(launcherProcess)) return;
+        homePackage = launcherProcess;
+        homeLoader = param.getClassLoader();
+        WorkspaceDiagnostics.startup(homePackage, "package_ready", "firstPackage=" + param.isFirstPackage());
+        installHome(List.of());
     }
 
     @Override
@@ -216,7 +223,12 @@ public final class OneStepXposedModule extends XposedModule {
 
     private static Bundle withFramework(Bundle report, String framework) {
         report.putString(HookDiagnostics.FRAMEWORK, framework);
+        report.putString(HookDiagnostics.PROCESS_IDENTITY, moduleIdentity());
         return report;
+    }
+
+    private static String moduleIdentity() {
+        return "PID " + Process.myPid() + " · VanStep " + BuildConfig.VERSION_NAME + " (" + BuildConfig.VERSION_CODE + ")";
     }
 
     private static HookHandle byMethod(List<HookHandle> hooks, String name) {

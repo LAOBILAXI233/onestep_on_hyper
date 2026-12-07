@@ -2,6 +2,7 @@ package com.hyper.onestep.hook;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -23,6 +24,15 @@ final class WorkspacePlatformMethods {
         } catch (ClassNotFoundException absent) {
             return task;
         }
+    }
+
+    static Method taskSurfacePreparation(Class<?> task) throws NoSuchMethodException {
+        Method prepare = method(task, "prepareSurfaces");
+        if (prepare.getReturnType() != void.class
+                || Modifier.isStatic(prepare.getModifiers()) || Modifier.isAbstract(prepare.getModifiers())) {
+            throw new NoSuchMethodException("Expected a concrete instance method: " + prepare);
+        }
+        return prepare;
     }
 
     static Method first(Class<?> owner, String[] names, Class<?>[]... signatures)

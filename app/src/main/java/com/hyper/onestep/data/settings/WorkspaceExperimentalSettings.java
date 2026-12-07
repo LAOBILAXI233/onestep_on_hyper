@@ -25,7 +25,8 @@ public final class WorkspaceExperimentalSettings {
     public enum Swipe { AUTO, LEFT, RIGHT, UP, DOWN }
 
     public record Config(boolean approved, boolean enabled, boolean unlockSideWindows, Layout layout, Swipe swipe,
-                         boolean appsBeforeTools, boolean directTouch, Map<Layout, List<Rect>> modeBounds) {
+                         boolean appsBeforeTools, boolean directTouch, boolean scrollSideWindows,
+                         Map<Layout, List<Rect>> modeBounds) {
         public Config {
             enabled = approved && enabled;
             layout = layout == null ? Layout.STANDARD : layout;
@@ -42,6 +43,9 @@ public final class WorkspaceExperimentalSettings {
         }
         public boolean appsFirst() { return enabled && appsBeforeTools; }
         public boolean allWindowsTouch() { return enabled && directTouch; }
+        public boolean canScrollSideWindows() {
+            return enabled && layout == Layout.STANDARD && bounds().isEmpty() && !directTouch;
+        }
         public List<Rect> bounds() { return modeBounds.getOrDefault(layout, List.of()); }
         public int sideWindowLimit() {
             return enabled && unlockSideWindows ? OneStepSettings.MAX_UNLOCKED_SIDE_WINDOWS
@@ -49,27 +53,38 @@ public final class WorkspaceExperimentalSettings {
         }
 
         public Config activation(boolean approved, boolean enabled) {
-            return new Config(approved, enabled, unlockSideWindows, layout, swipe, appsBeforeTools, directTouch, modeBounds);
+            return new Config(approved, enabled, unlockSideWindows, layout, swipe, appsBeforeTools, directTouch,
+                    scrollSideWindows, modeBounds);
         }
 
         public Config layout(Layout next) {
-            return new Config(approved, enabled, unlockSideWindows, next, swipe, appsBeforeTools, directTouch, modeBounds);
+            return new Config(approved, enabled, unlockSideWindows, next, swipe, appsBeforeTools, directTouch,
+                    scrollSideWindows, modeBounds);
         }
 
         public Config unlockSideWindows(boolean next) {
-            return new Config(approved, enabled, next, layout, swipe, appsBeforeTools, directTouch, modeBounds);
+            return new Config(approved, enabled, next, layout, swipe, appsBeforeTools, directTouch,
+                    scrollSideWindows, modeBounds);
         }
 
         public Config swipe(Swipe next) {
-            return new Config(approved, enabled, unlockSideWindows, layout, next, appsBeforeTools, directTouch, modeBounds);
+            return new Config(approved, enabled, unlockSideWindows, layout, next, appsBeforeTools, directTouch,
+                    scrollSideWindows, modeBounds);
         }
 
         public Config appsBeforeTools(boolean next) {
-            return new Config(approved, enabled, unlockSideWindows, layout, swipe, next, directTouch, modeBounds);
+            return new Config(approved, enabled, unlockSideWindows, layout, swipe, next, directTouch,
+                    scrollSideWindows, modeBounds);
         }
 
         public Config directTouch(boolean next) {
-            return new Config(approved, enabled, unlockSideWindows, layout, swipe, appsBeforeTools, next, modeBounds);
+            return new Config(approved, enabled, unlockSideWindows, layout, swipe, appsBeforeTools, next,
+                    scrollSideWindows, modeBounds);
+        }
+
+        public Config scrollSideWindows(boolean next) {
+            return new Config(approved, enabled, unlockSideWindows, layout, swipe, appsBeforeTools, directTouch,
+                    next, modeBounds);
         }
 
         public Config bounds(List<Rect> next) {
@@ -77,14 +92,15 @@ public final class WorkspaceExperimentalSettings {
             updated.putAll(modeBounds);
             if (next.isEmpty()) updated.remove(layout);
             else updated.put(layout, next);
-            return new Config(approved, enabled, unlockSideWindows, layout, swipe, appsBeforeTools, directTouch, updated);
+            return new Config(approved, enabled, unlockSideWindows, layout, swipe, appsBeforeTools, directTouch,
+                    scrollSideWindows, updated);
         }
     }
 
     private WorkspaceExperimentalSettings() {}
 
     public static Config defaults() {
-        return new Config(false, false, false, Layout.STANDARD, Swipe.AUTO, false, false, Map.of());
+        return new Config(false, false, false, Layout.STANDARD, Swipe.AUTO, false, false, false, Map.of());
     }
 
     public static Config read(Context context) {
@@ -109,7 +125,7 @@ public final class WorkspaceExperimentalSettings {
                 layout,
                 enumValue(Swipe.class, prefs.getString("swipe", ""), Swipe.AUTO),
                 prefs.getBoolean("appsBeforeTools", false), prefs.getBoolean("directTouch", layout == Layout.TILED),
-                bounds);
+                prefs.getBoolean("scrollSideWindows", false), bounds);
     }
 
     public static void save(Context context, Config config) {
@@ -126,6 +142,7 @@ public final class WorkspaceExperimentalSettings {
                 .putBoolean("enabled", config.enabled()).putBoolean("unlockSideWindows", config.unlockSideWindows())
                 .putString("layout", config.layout().name()).putString("swipe", config.swipe().name())
                 .putBoolean("appsBeforeTools", config.appsBeforeTools()).putBoolean("directTouch", config.directTouch())
+                .putBoolean("scrollSideWindows", config.scrollSideWindows())
                 .putString("modeBounds", new JSONObject(profiles).toString()).remove("bounds").remove("count").apply();
     }
 

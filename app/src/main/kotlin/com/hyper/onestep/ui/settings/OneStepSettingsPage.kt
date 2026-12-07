@@ -65,7 +65,6 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.CompositionContext
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -303,6 +302,11 @@ class OneStepSettingsPage(
         syncFromCallbacks()
     }
 
+    fun dispose() {
+        composeViewRef?.disposeComposition()
+        recomposerJob?.cancel()
+    }
+
     fun dispatchActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         overlayActivityResultRegistry.dispatchResult(requestCode, resultCode, data)
     }
@@ -342,29 +346,11 @@ class OneStepSettingsPage(
     }
 
     private fun injectStandaloneRecomposer(composeView: ComposeView) {
-        try {
-            val dispatcher = AndroidUiDispatcher.CurrentThread
-            val recomposer = Recomposer(dispatcher)
-            recomposerJob = CoroutineScope(dispatcher).launch {
-                recomposer.runRecomposeAndApplyChanges()
-            }
-            
-            
-            var clazz: Class<*>? = ComposeView::class.java
-            var method: java.lang.reflect.Method? = null
-            while (clazz != null && method == null) {
-                method = clazz.declaredMethods.firstOrNull {
-                    it.name.startsWith("setCompositionContext") &&
-                        it.parameterTypes.size == 1 &&
-                        CompositionContext::class.java.isAssignableFrom(it.parameterTypes[0])
-                }
-                clazz = clazz.superclass
-            }
-            method ?: throw NoSuchMethodException("setCompositionContext(CompositionContext)")
-            method.isAccessible = true
-            method.invoke(composeView, recomposer)
-        } catch (t: Throwable) {
-            android.util.Log.w("OneStepSettings", "inject standalone recomposer failed", t)
+        val dispatcher = AndroidUiDispatcher.CurrentThread
+        val recomposer = Recomposer(dispatcher)
+        composeView.setParentCompositionContext(recomposer)
+        recomposerJob = CoroutineScope(dispatcher).launch {
+            recomposer.runRecomposeAndApplyChanges()
         }
     }
 

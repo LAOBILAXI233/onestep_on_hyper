@@ -33,6 +33,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -51,6 +52,7 @@ import kotlin.coroutines.resume
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -107,6 +109,7 @@ private val systemPoints = listOf(
     "desktopLaunch" to "桌面图标启动",
     "desktopActivity" to "桌面组件与任务接管",
     "desktopTransition" to "应用启动与旋转过渡",
+    "workspaceTransitionFrames" to "任务过渡画面恢复",
     "moveToBack" to "任务退到后台",
     "hostRecentsTrim" to "工作台宿主保留",
     "inputMonitor" to "角滑和触摸监听",
@@ -148,7 +151,17 @@ private fun desktopPoints(pkg: String?, probe: Probe?) = when {
     else -> commonLauncherPoints
 }
 
+private val startupDetails = listOf(
+    HookDiagnostics.PROCESS_IDENTITY to "模块进程",
+    HookDiagnostics.SURFACE_CALLBACK to "首次任务画面回调",
+    HookDiagnostics.CONNECTION_RESULT to "最近一次连接请求",
+)
+
 private data class Probe(val data: Bundle? = null, val error: String? = null) {
+    fun startupRows(): List<Pair<String, String>> = startupDetails.mapNotNull { (key, title) ->
+        data?.getString(key)?.let { title to it }
+    }
+
     fun row(key: String): Pair<Boolean, String> {
         val row = data?.getBundle(key)
         return if (row == null) false to (if (error != null) "未验证" else "进程未报告此点位")
@@ -219,6 +232,21 @@ private fun deviceDetails(context: Context): List<Pair<String, String>> {
     )
 }
 
+private data class DiagnosticSnapshot(
+    val device: List<Pair<String, String>>,
+    val system: Probe,
+    val launcher: Probe,
+    val desktopPackage: String?,
+)
+
+private suspend fun readDiagnosticSnapshot(context: Context): DiagnosticSnapshot = coroutineScope {
+    val system = async { probe(context, "android") }
+    val device = async(Dispatchers.IO) { deviceDetails(context) }
+    val pkg = withContext(Dispatchers.IO) { WorkspaceLauncherProfile.defaultPackage(context) }
+    val launcher = async { probeDesktop(context, pkg) }
+    DiagnosticSnapshot(device.await(), system.await(), launcher.await(), pkg)
+}
+
 @Composable
 internal fun VanStepDiagnosticsPage(
     context: Context,
@@ -238,6 +266,8 @@ internal fun VanStepDiagnosticsPage(
     var progress by remember { mutableStateOf<Float?>(null) }
     var stage by remember { mutableStateOf("") }
     var failures by remember { mutableStateOf(emptyList<String>()) }
+    var exporting by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
     val repairing = progress?.let { it < 1f } == true
     val launcherPoints = desktopPoints(desktopPackage, launcher)
     val issueCount = system?.let { sys ->
@@ -247,16 +277,11 @@ internal fun VanStepDiagnosticsPage(
     LaunchedEffect(scan) {
         system = null
         launcher = null
-        coroutineScope {
-            val sys = async { probe(context, "android") }
-            val info = async(Dispatchers.IO) { deviceDetails(context) }
-            val pkg = withContext(Dispatchers.IO) { WorkspaceLauncherProfile.defaultPackage(context) }
-            val home = async { probeDesktop(context, pkg) }
-            desktopPackage = pkg
-            device = info.await()
-            system = sys.await()
-            launcher = home.await()
-        }
+        val snapshot = readDiagnosticSnapshot(context)
+        desktopPackage = snapshot.desktopPackage
+        device = snapshot.device
+        system = snapshot.system
+        launcher = snapshot.launcher
     }
 
     LaunchedEffect(repairAttempt) {
@@ -302,7 +327,19 @@ internal fun VanStepDiagnosticsPage(
         progress = 1f
     }
 
-    val export = { onExport(formatReport(device, system, launcher, desktopPackage)) }
+    val export: () -> Unit = {
+        if (!exporting) {
+            exporting = true
+            scope.launch {
+                try {
+                    val snapshot = readDiagnosticSnapshot(context)
+                    onExport(formatReport(snapshot.device, snapshot.system, snapshot.launcher, snapshot.desktopPackage))
+                } finally {
+                    exporting = false
+                }
+            }
+        }
+    }
     if (hookTrials) {
         VanStepHookTrialPage(context, onBack = { hookTrials = false }, onExport = export)
         return
@@ -378,7 +415,8 @@ internal fun VanStepDiagnosticsPage(
                     ArrowPreference(title = "重新扫描", enabled = !scanning && !repairing,
                         summary = if (scanning) "正在读取设备与 Hook 状态…" else "更新当前设备和 Hook 点位",
                         onClick = { scan++ })
-                    ArrowPreference(title = "导出日志", summary = "保存诊断报告及可读日志到 Download",
+                    ArrowPreference(title = "导出日志", enabled = !exporting,
+                        summary = if (exporting) "正在读取最新诊断状态…" else "保存诊断报告及可读日志到 Download",
                         onClick = export)
                     if (onRecordingChanged != null) {
                         SwitchPreference(title = "记录日志", summary = "持续记录日志，复现问题后可导出",
@@ -407,6 +445,7 @@ private fun HookGroup(name: String, probe: Probe?, points: List<Pair<String, Str
         val summary = probe?.data?.getString(HookDiagnostics.FRAMEWORK) ?: probe?.error ?: "正在扫描…"
         DetailRow("进程响应", summary, probe?.let { it.data != null })
         if (probe != null) {
+            probe.startupRows().forEach { (title, detail) -> DetailRow(title, detail) }
             points.forEach { (key, title) ->
                 val (ok, detail) = probe.row(key)
                 DetailRow(title, detail, ok)
@@ -443,6 +482,7 @@ private fun formatReport(device: List<Pair<String, String>>, system: Probe?, lau
         .forEach { (process, report, points) ->
             appendLine("[$process]")
             appendLine(report?.data?.getString(HookDiagnostics.FRAMEWORK) ?: report?.error ?: "扫描尚未完成")
+            report?.startupRows()?.forEach { (title, detail) -> appendLine("$title = $detail") }
             report?.let { points.forEach { (key, title) ->
                 val (ok, detail) = it.row(key)
                 appendLine("${if (ok) "OK" else "X"} $title · $detail")

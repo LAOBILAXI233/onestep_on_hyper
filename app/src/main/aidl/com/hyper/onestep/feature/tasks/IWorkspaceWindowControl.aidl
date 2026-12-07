@@ -44,4 +44,5 @@ interface IWorkspaceWindowControl {
     oneway void setAllWindowsTouch(boolean enabled) = 28;
     oneway void setPreserveTaskCanvas(boolean enabled) = 29;
     oneway void setWindowImeEnabled(boolean enabled) = 30;
+    boolean supportsParkedReattachment() = 31;
 }

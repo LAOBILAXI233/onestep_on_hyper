@@ -88,6 +88,8 @@ final class WorkspacePlatformTasks {
     private final Field imeWindow;
     private final Method windowTouchableRegion;
     private final Field imeLayeringTarget;
+    private final Method imeInputTarget;
+    private final Method imeTargetWindow;
     private final Field imeSurfaceParent;
     private final Method imeContainerOrganized;
     private final Method relativeDisplayRotation;
@@ -139,6 +141,7 @@ final class WorkspacePlatformTasks {
     private final Field surfaceAnimator;
     private final Field animatorLeash;
     private final Field lastSurfaceShowing;
+    private final Method taskSurfaceVisible;
     private final Method forceHidden;
     private final Method relativePosition;
     private final Method syncTransaction;
@@ -215,7 +218,7 @@ final class WorkspacePlatformTasks {
     }
 
     /** The leaf owns focus, and the root carries the surface transform. */
-    record Task(Object container, int id, Rect canvas, Presentation presentation, boolean home) {
+    record Task(Object container, int id, int userId, Rect canvas, Presentation presentation, boolean home) {
         Task {
             canvas = new Rect(canvas);
         }
@@ -223,6 +226,12 @@ final class WorkspacePlatformTasks {
         @Override public Rect canvas() { return new Rect(canvas); }
 
         Object surfaceContainer() { return presentation.root; }
+    }
+
+    static final class InitializationPending extends ReflectiveOperationException {
+        InitializationPending(String detail) {
+            super(detail);
+        }
     }
 
     WorkspacePlatformTasks(ClassLoader loader, boolean routesTaskOrientation, TaskViewport taskViewport,
@@ -248,7 +257,7 @@ final class WorkspacePlatformTasks {
         root = field(atms, "mRootWindowContainer").get(service);
         context = (Context) field(atms, "mContext").get(service);
         if (lock == null || root == null || context == null) {
-            throw new ReflectiveOperationException("ActivityTaskManagerService is not initialized");
+            throw new InitializationPending("ActivityTaskManagerService is not initialized");
         }
 
         taskById = method(roots, "anyTaskForId", int.class, int.class);
@@ -279,6 +288,8 @@ final class WorkspacePlatformTasks {
         imeWindow = optionalField(display, "mInputMethodWindow");
         windowTouchableRegion = optionalMethod(windows, "getTouchableRegion", Region.class);
         imeLayeringTarget = optionalField(display, "mImeLayeringTarget");
+        imeInputTarget = optionalMethod(display, "getImeInputTarget");
+        imeTargetWindow = imeInputTarget == null ? null : optionalMethod(imeInputTarget.getReturnType(), "getWindowState");
         imeSurfaceParent = optionalField(display, "mInputMethodSurfaceParent");
         imeContainerOrganized = imeContainer == null ? null
                 : optionalMethod(imeContainer.getReturnType(), "isOrganized");
@@ -356,6 +367,10 @@ final class WorkspacePlatformTasks {
             showing = null;
         }
         lastSurfaceShowing = showing;
+        // Android 17 computes visibility when the animator requests it, without a cached surface flag.
+        taskSurfaceVisible = showing == null
+                && optionalMethod(tasks, "updateSurfaceVisibility", SurfaceControl.Transaction.class) != null
+                ? method(tasks, "isVisible") : null;
         forceHidden = method(fragment, "isForceHidden");
         relativePosition = method(containers, "getRelativePosition", Point.class);
         syncTransaction = method(containers, "getSyncTransaction");
@@ -403,7 +418,7 @@ final class WorkspacePlatformTasks {
         if (presentation == null) return null;
         Rect canvas = call(bounds, windowRoot);
         if (canvas.isEmpty() || !hasSurface(windowRoot)) return null;
-        return new Task(container, taskId, canvas, presentation, fromHome);
+        return new Task(container, taskId, userId, canvas, presentation, fromHome);
     }
 
     Task adoptLaunchedActivity(Object container, int hostTaskId) {
@@ -623,7 +638,9 @@ final class WorkspacePlatformTasks {
     private RunningTaskInfo returnedTaskInfo(Task previous) {
         if (!isAttached(previous) || lookup(previous.id()) != previous.container()) return null;
         RunningTaskInfo info = call(taskInfo, previous.container());
-        return info.isRunning && info.topActivity != null ? info : null;
+        return info.isRunning && info.topActivity != null && info.taskId == previous.id()
+                && previous.userId() == (int) read(infoUser, info)
+                && (int) read(infoDisplay, info) == Display.DEFAULT_DISPLAY ? info : null;
     }
 
     WorkspaceTaskHistoryEntry describeReturnedTask(Task previous, int position)
@@ -639,6 +656,8 @@ final class WorkspacePlatformTasks {
     }
 
     Task reattach(Task previous, int hostTaskId) {
+        Object focused = focusedTask();
+        if (focused == previous.container() || focused == previous.surfaceContainer()) return null;
         RunningTaskInfo info = returnedTaskInfo(previous);
         return info == null ? null : adopt(info.taskId, info.topActivity,
                 (int) read(infoUser, info), false, hostTaskId);
@@ -863,8 +882,14 @@ final class WorkspacePlatformTasks {
 
     private WindowImePlacement resolveWindowImePlacement(Object display, Task task, Rect frame) {
         if (magnificationSpec != null && read(magnificationSpec, display) != null) return null;
-        Object target = read(imeLayeringTarget, display);
-        if (windowActivityTask(target) != task.container()) return null;
+        Object layeringTarget = read(imeLayeringTarget, display);
+        if (windowActivityTask(layeringTarget) != task.container()) return null;
+        Object inputWindow = layeringTarget;
+        if (imeTargetWindow != null) {
+            Object inputTarget = call(imeInputTarget, display);
+            inputWindow = inputTarget == null ? null : call(imeTargetWindow, inputTarget);
+            if (windowActivityTask(inputWindow) != task.container()) return null;
+        }
         Object keyboard = read(imeWindow, display);
         if (keyboard == null || !(boolean) call(windowVisible, keyboard)) return null;
         Object container = call(imeContainer, display);
@@ -883,7 +908,7 @@ final class WorkspacePlatformTasks {
         Rect source = sourceBounds(task);
         if (logical.isEmpty() || source.isEmpty()) return null;
         WorkspaceTaskFrame.Fit taskFit = fitFrame(source, frame);
-        Object activity = read(windowActivity, target);
+        Object activity = read(windowActivity, layeringTarget);
         if (activity != null && nativeParent == call(surface, activity)) {
             // WM already attached the IME to an activity in the scaled task.
             Rect activityBounds = call(bounds, activity);
@@ -911,7 +936,7 @@ final class WorkspacePlatformTasks {
                 taskFit.x() + (source.width() * taskFit.scale() - logical.width() * scale) / 2f,
                 taskFit.y() + source.height() * taskFit.scale() - logical.height() * scale, scale,
                 new Rect(0, cropTop, logical.width(), logical.height()),
-                new WorkspaceImeInsets.Placement(target, app, logical, insetScale));
+                new WorkspaceImeInsets.Placement(inputWindow, app, logical, insetScale));
     }
 
     Object windowImeInsets(Object window, Object original) throws ReflectiveOperationException {
@@ -1312,7 +1337,7 @@ final class WorkspacePlatformTasks {
                 focus(restoredFocus);
                 if (restoredFocus != null && restoreOrientation) {
                     Object activity = call(topActivity, restoredFocus.container());
-                    if (activity != null) call(taskRotation.reportOrientation, activity);
+                    if (activity != null) taskRotation.reportActivityOrientation(activity);
                 }
                 refreshActivityVisibility();
                 call(resumeFocusedTasks, root);
@@ -1441,6 +1466,21 @@ final class WorkspacePlatformTasks {
                 frame.width(), frame.height());
     }
 
+    void keepWithheldTaskSurfaceHidden(Object container, SurfaceControl.Transaction transaction) {
+        FrameState state = frames.get(container);
+        if (state != null && state.withheld && state.surface.isValid() && state.surface == call(surface, container)) {
+            transaction.setVisibility(state.surface, false);
+        }
+    }
+
+    private boolean nativeTaskSurfaceVisible(Object container) {
+        if (lastSurfaceShowing != null) {
+            return (boolean) read(lastSurfaceShowing, container) && !(boolean) call(forceHidden, container);
+        }
+        // Older WM versions keep the task surface shown and hide its child windows.
+        return taskSurfaceVisible == null || (boolean) call(taskSurfaceVisible, container);
+    }
+
     /** An empty Rect withholds the slot. Null releases the workspace transform and visibility. */
     void applyFrame(SurfaceControl.Transaction transaction, Task task, Rect screenFrame, int layer) {
         applyFrame(transaction, task, screenFrame, layer, false);
@@ -1473,12 +1513,7 @@ final class WorkspacePlatformTasks {
             return;
         }
         if (state != null && state.withheld) {
-            // Older WM versions keep the task surface shown and hide its child windows.
-            // With a visibility cache, respect the native visibility set during prepareSurfaces.
-            if (lastSurfaceShowing == null || ((boolean) read(lastSurfaceShowing, container)
-                    && !(boolean) call(forceHidden, container))) {
-                transaction.setVisibility(target, true);
-            }
+            if (nativeTaskSurfaceVisible(container)) transaction.setVisibility(target, true);
             state.withheld = false;
         }
 
@@ -2027,6 +2062,11 @@ final class WorkspacePlatformTasks {
                                 Method layoutNeeded, Field controller, Method shellEnabled, Method shellRotation,
                                 Method relativeRotation, Method rotateSurface, Method fixedRotationLeash,
                                 Method setMatrix, RotatedViewport viewport, Method updateLegacySurfacePosition) {
+        void reportActivityOrientation(Object activity) {
+            if (reportOrientation.getParameterCount() == 0) call(reportOrientation, activity);
+            else call(reportOrientation, activity, activity);
+        }
+
         static TaskRotation resolve(ClassLoader loader, Class<?> display, Class<?> containers, Class<?> activities) {
             try {
                 Class<?> token = activities.getSuperclass();
@@ -2059,12 +2099,16 @@ final class WorkspacePlatformTasks {
                         new String[]{"getOverrideOrientation", "getRequestedOrientation"}, new Class<?>[]{});
                 Method ensure = WorkspacePlatformMethods.first(activities, new String[]{"ensureActivityConfiguration"},
                         new Class<?>[]{}, new Class<?>[]{int.class, boolean.class});
+                Method reportOrientation = optionalMethod(activities, "reportDescendantOrientationChangeIfNeeded");
+                if (reportOrientation == null) {
+                    reportOrientation = method(activities, "onDescendantOrientationChanged", containers);
+                }
                 TaskRotation support = new TaskRotation(method(display, "getDisplayRotation"), method(rotation, "getRotation"),
                         method(rotation, "getLandscapeRotation"), method(rotation, "getSeascapeRotation"),
                         orientation, field(token, "mFixedRotationTransformState"),
                         method(display, "startFixedRotationTransform", token, int.class),
                         method(token, "finishFixedRotationTransform"), ensure,
-                        method(activities, "reportDescendantOrientationChangeIfNeeded"), method(display, "setLayoutNeeded"),
+                        reportOrientation, method(display, "setLayoutNeeded"),
                         controller, shellEnabled, shellRotation, relativeRotation, rotateSurface, fixedRotationLeash,
                         method(SurfaceControl.Transaction.class, "setMatrix", SurfaceControl.class,
                                 float.class, float.class, float.class, float.class), RotatedViewport.resolve(loader),

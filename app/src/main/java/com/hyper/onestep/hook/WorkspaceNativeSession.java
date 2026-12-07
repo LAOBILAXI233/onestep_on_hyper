@@ -33,6 +33,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.List;
+import java.util.Set;
 import java.util.StringJoiner;
 import java.util.function.Consumer;
 
@@ -68,6 +69,7 @@ final class WorkspaceNativeSession {
     private final BitSet movedSlots = new BitSet(slots.length);
     private WorkspaceBackDispatcher back;
     private Slot interactive;
+    private long focusGeneration;
     private Slot animationForeground;
     private WorkspacePlatformTasks.Task fullscreenExitTask;
     private ReturnRequest returning;
@@ -690,17 +692,48 @@ final class WorkspaceNativeSession {
         }
     }
 
+    boolean canPreserveWorkspaceFrames() {
+        return Thread.holdsLock(platform.lock) && navigationActive && !closed && !closing
+                && returning == null && !restoringTasks;
+    }
+
     void preserveWorkspaceFrames(SurfaceControl.Transaction transaction) {
-        if (!Thread.holdsLock(platform.lock) || closed || closing || returning != null) return;
+        if (!canPreserveWorkspaceFrames()) return;
         for (Slot slot : slots) {
             if (slot == null || slot.task == null || slot.releasing || !platform.isAttached(slot.task)) continue;
             applySlotFrame(transaction, slot);
         }
-        applyTemporaryOverviewFrame(transaction);
+        if (overview != null && overview.showing && overview.desktopSlot == null) {
+            applyTemporaryOverviewFrame(transaction);
+        }
         for (DesktopLaunch launch : desktopLaunches.values()) {
             if (launch.task() == null || !platform.isAttached(launch.task())) continue;
             platform.applyFrame(transaction, launch.task(), launch.frame(), slots.length + 2);
         }
+    }
+
+    boolean ownsTransitionParticipant(Set<Object> participants) {
+        if (participants.isEmpty()) return false;
+        for (Slot slot : slots) {
+            if (slot != null && slot.task != null && !slot.releasing
+                    && containsTask(participants, slot.task)) return true;
+        }
+        if (overview != null && overview.showing && containsTask(participants, overview.task)) return true;
+        for (DesktopLaunch launch : desktopLaunches.values()) {
+            if (launch.task() != null && containsTask(participants, launch.task())) return true;
+        }
+        return false;
+    }
+
+    private static boolean containsTask(Set<Object> selection, WorkspacePlatformTasks.Task task) {
+        return selection.contains(task.container()) || selection.contains(task.surfaceContainer());
+    }
+
+    void reconcileTransition() {
+        if (!canPreserveWorkspaceFrames()) return;
+        // The next WM pass uses the current slots even if the transition was built before a swap.
+        platform.scheduleWindowImePlacement();
+        schedulePoll(0L);
     }
 
     private DesktopLaunch stagedDesktopLaunch(Object container) {
@@ -893,9 +926,9 @@ final class WorkspaceNativeSession {
     private void stageWindowIme(Object display, SurfaceControl.Transaction transaction) {
         if (!windowImeEnabled) return;
         try {
-            Slot focus = navigationActive && !closed && !closing && returning == null
+            Slot focus = navigationActive && !closed && !closing && returning == null && !animating
                     && !restoringTasks && overview == null && homeRecents == null && fullscreenExitTask == null
-                    ? visibleSlotForTask(platform.focusedActivityTask()) : null;
+                    ? confirmedInputFocus() : null;
             if (!allWindowsTouch && focus != interactive) focus = null;
             platform.stageWindowIme(display, focus == null ? null : focus.task,
                     focus == null ? null : focus.frame, transaction);
@@ -904,6 +937,11 @@ final class WorkspaceNativeSession {
             Log.w(TAG, "Cannot place IME inside workspace window", failure);
             clearWindowImePlacement();
         }
+    }
+
+    private Slot confirmedInputFocus() {
+        Object windowTask = platform.focusedWindowTask();
+        return windowTask != null && windowTask == platform.focusedActivityTask() ? visibleSlotForTask(windowTask) : null;
     }
 
     private void clearWindowImePlacement() {
@@ -1079,7 +1117,7 @@ final class WorkspaceNativeSession {
                 for (int i = 0; i < indexes.length; i++) {
                     int index = indexes[i];
                     Rect frame = frames.get(i);
-                    if (!validFrame(frame) || !canStart(index, requests[i])) {
+                    if (frame == null || (!frame.isEmpty() && !validFrame(frame)) || !canStart(index, requests[i])) {
                         errors[i] = "无法绑定到当前工作台槽位";
                         continue;
                     }
@@ -1091,11 +1129,14 @@ final class WorkspaceNativeSession {
                             errors[i] = "原任务已离开最近任务或暂不可用";
                             continue;
                         }
+                        if (!platform.placeBehindFocus(task, host)) {
+                            errors[i] = "原任务当前无法放回工作台";
+                            continue;
+                        }
                         Slot slot = new Slot(index, requests[i], frame);
                         slot.task = task;
                         slots[index] = slot;
                         restored[i] = slot;
-                        platform.placeBehindFocus(task, host);
                         platform.stagePresentation(task);
                         placed.set(index);
                     } catch (RuntimeException failure) {
@@ -1104,8 +1145,9 @@ final class WorkspaceNativeSession {
                     }
                 }
                 if (!placed.isEmpty()) {
-                    platform.updateVisibleActivities();
+                    platform.refreshActivityVisibility();
                     applySurfaces(placed);
+                    platform.resumeVisibleActivities();
                 }
             } finally {
                 platform.continueWindowLayout();
@@ -1299,17 +1341,22 @@ final class WorkspaceNativeSession {
             placement[index] = frame;
         }
         movedSlots.clear();
+        boolean acceptedPlacement = false;
+        Slot requestedFocus = null;
         for (int i = 0; i < indexes.length; i++) {
             Slot slot = match(indexes[i], requests[i]);
+            if (indexes[i] == focus) requestedFocus = slot;
             Rect next = placement[indexes[i]];
             placement[indexes[i]] = null;
+            acceptedPlacement |= slot != null;
             if (slot != null && !slot.frame.equals(next)) {
                 placementVisibilityChanged |= slot.frame.isEmpty() != next.isEmpty();
                 slot.frame.set(next);
                 movedSlots.set(slot.index);
             }
         }
-        Slot next = focus < 0 ? null : slots[focus];
+        if (!acceptedPlacement) return;
+        Slot next = focus < 0 ? null : requestedFocus != null ? requestedFocus : interactive;
         if (!isVisibleTask(next)) next = null;
         boolean wasAnimating = animating;
         animating = !settled;
@@ -1336,10 +1383,11 @@ final class WorkspaceNativeSession {
         placementVisibilityChanged = false;
         if (movedSlots.isEmpty() && next == interactive && !wasAnimating && !visibilityChanged
                 && !canvasPolicyChanged) return;
+        long settledGeneration = ++focusGeneration;
+        boolean changedFocus = next != interactive;
         canvasPolicyChanged = false;
         platform.deferWindowLayout();
         try {
-            boolean changedFocus = next != interactive;
             interactive = next;
             for (Slot slot : slots) {
                 if (slot == null || slot.task == null || slot.releasing || !platform.isAttached(slot.task)) continue;
@@ -1365,8 +1413,13 @@ final class WorkspaceNativeSession {
         } finally {
             platform.continueWindowLayout();
         }
-        if (!allWindowsTouch && next != null && platform.focusedWindowTask() != next.task.container()) {
-            repairSettledFocus(next);
+        if (!allWindowsTouch && next != null) {
+            boolean confirmed = confirmedInputFocus() == next;
+            if (changedFocus) {
+                WorkspaceDiagnostics.info("workspace_focus", "host=" + host + " task=" + next.task.id()
+                        + " confirmed=" + confirmed);
+            }
+            if (!confirmed) repairSettledFocus(next, settledGeneration);
         }
         StringBuilder message = new StringBuilder("Settled native slots, host #").append(host);
         for (Slot slot : slots) {
@@ -1378,20 +1431,23 @@ final class WorkspaceNativeSession {
         Log.i(TAG, message.toString());
     }
 
-    private void repairSettledFocus(Slot expected) {
+    private void repairSettledFocus(Slot expected, long generation) {
         // An app can temporarily lack a focusable window while WM applies its resized canvas.
         main.postDelayed(() -> {
             synchronized (platform.lock) {
                 try {
-                    if (closed || closing || !navigationActive || returning != null || allWindowsTouch
+                    if (generation != focusGeneration || closed || closing || !navigationActive
+                            || returning != null || allWindowsTouch
                             || animating || overview != null || homeRecents != null || interactive != expected
                             || !isVisibleTask(expected) || platform.isTextPanelFocused()
                             || platform.isSharePanelFocused()
-                            || platform.focusedWindowTask() == expected.task.container()
+                            || confirmedInputFocus() == expected
                             || !platform.isWorkspaceFocused(host, nativeTasks())) return;
                     platform.focus(expected.task);
                     platform.refreshWorkspaceInput();
-                    Log.d(TAG, "Rechecked settled focus for task #" + expected.task.id());
+                    platform.scheduleWindowImePlacement();
+                    WorkspaceDiagnostics.info("workspace_focus", "host=" + host + " task=" + expected.task.id()
+                            + " confirmed=" + (confirmedInputFocus() == expected));
                 } catch (RuntimeException failure) {
                     Log.w(TAG, "Cannot reconcile settled workspace focus", failure);
                 }
@@ -1522,12 +1578,10 @@ final class WorkspaceNativeSession {
         WorkspacePlatformTasks.Task focused = request.focus() == null ? null : request.focus().task;
         boolean returned = restore(focused, !closing);
         if (returned && request.history() != null) {
-            returnedTasks.clear();
+            saveReturnedHistory(request.history());
             StringJoiner savedPositions = new StringJoiner(", ", "[", "]");
-            for (ReturnedTask entry : request.history()) {
-                int taskId = entry.task().id();
-                returnedTasks.put(taskId, entry);
-                savedPositions.add(entry.position() + "=#" + taskId);
+            for (ReturnedTask entry : returnedTasks.values()) {
+                savedPositions.add(entry.position() + "=#" + entry.task().id());
             }
             Log.i(TAG, "Saved workspace history for host #" + host + ": " + savedPositions);
             WorkspaceDiagnostics.info("history_return", "host=" + host + " tasks=" + returnedTasks.size()
@@ -1536,6 +1590,25 @@ final class WorkspaceNativeSession {
         notifyReturned(request.operation(), returned);
         if (closing && returned) disconnect(false);
         else if (closing || !nativeTasks().isEmpty()) schedulePoll(350L);
+    }
+
+    private void saveReturnedHistory(List<ReturnedTask> current) {
+        // A quick exit can happen before the host submits all of its previous history.
+        List<ReturnedTask> unclaimed = new ArrayList<>(returnedTasks.values());
+        unclaimed.sort(java.util.Comparator.comparingInt(ReturnedTask::position));
+        returnedTasks.clear();
+        BitSet used = new BitSet(slots.length + 1);
+        for (ReturnedTask entry : current) {
+            used.set(entry.position());
+            returnedTasks.put(entry.task().id(), entry);
+        }
+        for (ReturnedTask entry : unclaimed) {
+            if (returnedTasks.containsKey(entry.task().id())) continue;
+            int position = used.get(entry.position()) ? used.nextClearBit(2) : entry.position();
+            if (position > slots.length) continue;
+            used.set(position);
+            returnedTasks.put(entry.task().id(), new ReturnedTask(entry.task(), position));
+        }
     }
 
     private boolean restore(WorkspacePlatformTasks.Task focus, boolean notify) {
@@ -1988,7 +2061,8 @@ final class WorkspaceNativeSession {
                 List<ReturnedTask> history = new ArrayList<>();
                 for (int index = 0; index < positions.length; index++) {
                     Slot slot = match(index, requests[index]);
-                    if (slot != null && slot.task != null && !slot.task.home() && positions[index] >= 0) {
+                    if (slot != null && slot.task != null && !slot.task.home() && positions[index] >= 0
+                            && positions[index] <= slots.length) {
                         history.add(new ReturnedTask(slot.task, positions[index]));
                     }
                 }
@@ -2014,6 +2088,8 @@ final class WorkspaceNativeSession {
             submit(-1, 0L, () -> WorkspaceNativeSession.this.reattach(slots, requests, taskIds, frames));
             return true;
         }
+
+        @Override public boolean supportsParkedReattachment() { return Binder.getCallingUid() == uid; }
 
         @Override public void dispatchBack() { submit(-1, 0L, WorkspaceNativeSession.this::dispatchBack); }
 

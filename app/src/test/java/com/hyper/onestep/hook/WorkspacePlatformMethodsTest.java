@@ -13,6 +13,16 @@ public class WorkspacePlatformMethodsTest {
     }
 
     @Test
+    public void resolvesTaskSurfacePreparationDeclaredOnTaskOrInheritedFromFragment() throws Exception {
+        assertEquals(LegacySurfaceTask.class,
+                WorkspacePlatformMethods.taskSurfacePreparation(LegacySurfaceTask.class).getDeclaringClass());
+        assertEquals(SurfaceTaskFragment.class,
+                WorkspacePlatformMethods.taskSurfacePreparation(InheritedSurfaceTask.class).getDeclaringClass());
+        assertThrows(NoSuchMethodException.class,
+                () -> WorkspacePlatformMethods.taskSurfacePreparation(StaticSurfaceTask.class));
+    }
+
+    @Test
     public void prefersTheInnerSelectorWhenBothVariantsArePresent() throws Exception {
         var method = WorkspacePlatformMethods.first(WrappedPolicy.class,
                 new String[]{"innerSelector", "selector"},
@@ -57,6 +67,20 @@ public class WorkspacePlatformMethodsTest {
     private static final class FragmentTask extends TaskFragment {}
 
     private static final class StandaloneTask {}
+
+    private static class SurfaceTaskFragment {
+        void prepareSurfaces() {}
+    }
+
+    private static final class LegacySurfaceTask extends SurfaceTaskFragment {
+        @Override void prepareSurfaces() {}
+    }
+
+    private static final class InheritedSurfaceTask extends SurfaceTaskFragment {}
+
+    private static final class StaticSurfaceTask {
+        static void prepareSurfaces() {}
+    }
 }
 
 class TaskFragment {}
