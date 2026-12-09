@@ -15,6 +15,7 @@ import android.view.Choreographer;
 import android.view.Display;
 import android.view.InputDevice;
 import android.view.MotionEvent;
+import android.view.ViewConfiguration;
 import android.view.SurfaceControl;
 
 import com.hyper.onestep.WorkspaceLaunch;
@@ -127,7 +128,7 @@ final class WorkspaceCornerInput implements AutoCloseable {
         int action = event.getActionMasked();
         try {
             if (firstPointerOnly && (action == MotionEvent.ACTION_UP
-                    || action == MotionEvent.ACTION_CANCEL)) restoreTouchRegion();
+                    || action == MotionEvent.ACTION_CANCEL || hyperDrag.isDragPointerLift(event))) restoreTouchRegion();
             if (edgeBack != null && action != MotionEvent.ACTION_DOWN) return handleEdgeBack(event);
             if (action != MotionEvent.ACTION_DOWN && observeHyperDrag) hyperDrag.onMotion(event);
             if (sideTarget != null && action != MotionEvent.ACTION_DOWN) {
@@ -205,28 +206,42 @@ final class WorkspaceCornerInput implements AutoCloseable {
         if (systemOwner != null) {
             // The monitor also sees streams addressed to system windows.
             gesture.cancel();
+            if ("miui_sidebar".equals(systemOwner)) {
+                WorkspaceDiagnostics.info("edge_back", "stage=yield owner=miui_sidebar stream="
+                        + downTime + " observer=monitor");
+            }
             Log.d(TAG, "Pointer stream left with " + systemOwner + "; stream=" + downTime);
             return;
         }
         display.getRealMetrics(metrics);
-        int corner = WorkspaceCornerGesture.candidateSide(event.getRawX(), event.getRawY(), metrics.widthPixels,
-                metrics.density);
-        if (WorkspaceEdgeBackGesture.canStart(event.getRawX(), event.getRawY(), metrics.widthPixels,
-                metrics.heightPixels, metrics.density)) {
+        float x = event.getRawX();
+        float y = event.getRawY();
+        float edge = ViewConfiguration.get(context).getScaledEdgeSlop();
+        boolean awayFromEdge = x >= edge && x < metrics.widthPixels - edge;
+        boolean movingWindow = engine.moveWindowCovers(x, y);
+        if (!movingWindow && engine.pinnedContentCovers(x, y)) {
+            // Android keeps this stream on the same app even if a swipe crosses into the pager.
+            gesture.cancel();
+            observeHyperDrag = awayFromEdge;
+            return;
+        }
+        if (WorkspaceEdgeBackGesture.canStart(x, y, metrics.widthPixels, metrics.heightPixels, metrics.density)) {
             edgeBackTarget = engine.edgeBackTarget();
             if (edgeBackTarget != null) {
                 gesture.cancel();
-                edgeBack = new WorkspaceEdgeBackGesture(event.getRawX(), event.getRawY(),
-                        metrics.widthPixels, metrics.density, event.getEventTime());
+                edgeBack = new WorkspaceEdgeBackGesture(x, y, metrics.widthPixels, metrics.density, event.getEventTime());
                 return;
             }
         }
-        if (corner == WorkspaceLaunch.NO_SIDE && !engine.isTextPanelFocused()) {
-            sideTarget = engine.sideAt(event.getRawX(), event.getRawY());
+        if (movingWindow) {
+            gesture.cancel();
+            return;
         }
-        float edge = android.view.ViewConfiguration.get(context).getScaledEdgeSlop();
-        observeHyperDrag = sideTarget == null && corner == WorkspaceLaunch.NO_SIDE && event.getRawX() >= edge
-                && event.getRawX() < metrics.widthPixels - edge;
+        int corner = WorkspaceCornerGesture.candidateSide(x, y, metrics.widthPixels, metrics.density);
+        if (corner == WorkspaceLaunch.NO_SIDE && !engine.isTextPanelFocused()) {
+            sideTarget = engine.sideAt(x, y);
+        }
+        observeHyperDrag = sideTarget == null && corner == WorkspaceLaunch.NO_SIDE && awayFromEdge;
         if (corner != WorkspaceLaunch.NO_SIDE && !OneStepGlobalGestureHook.allowsCornerGesture(context)) {
             gesture.cancel();
             WorkspaceDiagnostics.info("corner", "stream=" + downTime + " side=" + corner
@@ -238,8 +253,7 @@ final class WorkspaceCornerInput implements AutoCloseable {
                     + " outcome=candidate display=" + metrics.widthPixels + "x" + metrics.heightPixels
                     + " densityDpi=" + metrics.densityDpi + " rotation=" + display.getRotation());
         }
-        gesture.begin(event.getDownTime(), event.getRawX(), event.getRawY(),
-                metrics.widthPixels, metrics.density);
+        gesture.begin(event.getDownTime(), x, y, metrics.widthPixels, metrics.density);
     }
 
     private boolean handleEdgeBack(MotionEvent event) throws ReflectiveOperationException, RemoteException {

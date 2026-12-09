@@ -103,10 +103,10 @@ final class WorkspaceSystemTaskEngine extends BroadcastReceiver {
     // Van can replace its Activity task or process on re-entry. Keep the native task identities.
     private final Map<Integer, WorkspaceNativeSession.ReturnedTask> returnedTasks = new HashMap<>();
     private WorkspacePlatformTasks platform;
-    private final ThreadLocal<Object> desktopStartingActivity = new ThreadLocal<>();
-    private final ThreadLocal<Object> desktopStartTransition = new ThreadLocal<>();
+    private final ThreadLocal<Object> workspaceStartingActivity = new ThreadLocal<>();
+    private final ThreadLocal<Object> workspaceStartTransition = new ThreadLocal<>();
     // Accessed under the WM lock. Aborted operations must not keep transitions alive.
-    private final Map<Object, WorkspaceNativeSession> desktopActivityResults = new WeakHashMap<>();
+    private final Map<Object, WorkspaceNativeSession> stagedLaunches = new WeakHashMap<>();
     private final Map<Object, WorkspaceNativeSession> localTransitions = new WeakHashMap<>();
     private final Map<Object, WorkspaceNativeSession> framedTransitions = new WeakHashMap<>();
     private final boolean routesTaskOrientation;
@@ -185,6 +185,7 @@ final class WorkspaceSystemTaskEngine extends BroadcastReceiver {
         List<HookHandle> localTransitionHooks = frameTransitionHooks.isEmpty() ? List.of() : installLocalTransitions(module);
         List<HookHandle> transitionHooks = new ArrayList<>(frameTransitionHooks);
         transitionHooks.addAll(localTransitionHooks);
+        transitionHooks.addAll(installWorkspaceHostPreviewGuard(module, localTransitionHooks.isEmpty()));
         HookHandle desktopActivityHook = surfaceHook == null ? null
                 : installDesktopActivity(module, !localTransitionHooks.isEmpty());
         HookHandle inputCropHook = surfaceHook == null ? null : installInputCrop(module);
@@ -241,7 +242,8 @@ final class WorkspaceSystemTaskEngine extends BroadcastReceiver {
             if (DESKTOP_LAUNCH_HOOK.equals(hook.getId())) next = desktopLaunchHook;
             else if (DESKTOP_ACTIVITY_HOOK.equals(hook.getId())) next = desktopActivityHook;
             else if (hook.getId() != null && hook.getId().startsWith(DESKTOP_TRANSITION_HOOK)) {
-                next = transitionHooks.stream().filter(handle -> hook.getId().equals(handle.getId()))
+                next = transitionHooks.stream().filter(handle -> hook.getId().equals(handle.getId())
+                                && hook.getExecutable().equals(handle.getExecutable()))
                         .findFirst().orElse(null);
             }
             else if (INPUT_CROP_HOOK.equals(hook.getId())) next = inputCropHook;
@@ -666,11 +668,13 @@ final class WorkspaceSystemTaskEngine extends BroadcastReceiver {
                                 || !((ActivityInfo) info.get(start)).exported) return result;
                         Object activityStarter = chain.getThisObject();
                         if (pendingIntent.get(requestField.get(activityStarter)) != null) return result;
+                        ActivityOptions launchOptions = (ActivityOptions) options.get(activityStarter);
+                        if (WorkspacePlatformMethods.hasNativeLaunchPlacement(launchOptions)) return result;
                         if (!current.routeDesktopLaunch(source.get(activityStarter), callerUid.getInt(start),
                                 userId.getInt(start), component)) return result;
                         try {
                             // Keep ActivityStarter's normal cancellation and transition cleanup.
-                            abort.invoke(null, options.get(activityStarter));
+                            abort.invoke(null, launchOptions);
                         } catch (ReflectiveOperationException | RuntimeException failure) {
                             Log.w(TAG, "Cannot cancel the original desktop launch animation", failure);
                         }
@@ -682,6 +686,44 @@ final class WorkspaceSystemTaskEngine extends BroadcastReceiver {
             Log.w(TAG, "Workspace desktop launch routing unavailable", failure);
             return null;
         }
+    }
+
+    private List<HookHandle> installWorkspaceHostPreviewGuard(XposedModule module, boolean hookHyperOsPreview) {
+        List<HookHandle> handles = new ArrayList<>();
+        try {
+            Class<?> activity = windowClass("ActivityRecord");
+            Field component = field(activity, "mActivityComponent");
+            ComponentName host = new ComponentName(WorkspaceWindowProtocol.APP, "com.hyper.onestep.MainActivity");
+            // HyperOS can add a warm-launch splash even when windowDisablePreview and
+            // ActivityOptions both request no preview. Never show one over our translucent host.
+            for (Method method : activity.getDeclaredMethods()) {
+                if (!"showStartingWindow".equals(method.getName()) || method.getReturnType() != void.class) continue;
+                handles.add(module.hook(method).setId(DESKTOP_TRANSITION_HOOK + "hostStartingWindow")
+                        .setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                            if (host.equals(component.get(chain.getThisObject()))) {
+                                WorkspaceDiagnostics.info("workspace_entry", "stage=skip_host_preview");
+                                return null;
+                            }
+                            return chain.proceed();
+                        }));
+            }
+            if (hookHyperOsPreview) {
+                try {
+                    Method method = WorkspacePlatformMethods.method(windowClass("PreStartingManager"),
+                            "setReadyForPreStarting", activity);
+                    handles.add(module.hook(method).setId(DESKTOP_TRANSITION_HOOK + "hostHyperOsPreview")
+                            .setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                                Object target = chain.getArg(0);
+                                return target != null && host.equals(component.get(target)) ? null : chain.proceed();
+                            }));
+                } catch (ReflectiveOperationException | RuntimeException | LinkageError | HookFailedError unavailable) {
+                    Log.d(TAG, "HyperOS host pre-start hook unavailable", unavailable);
+                }
+            }
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError | HookFailedError failure) {
+            Log.w(TAG, "Workspace host splash guard unavailable", failure);
+        }
+        return handles;
     }
 
     private List<HookHandle> installLocalTransitions(XposedModule module) {
@@ -724,25 +766,27 @@ final class WorkspaceSystemTaskEngine extends BroadcastReceiver {
 
             handles.add(module.hook(showStartingWindow).setId(DESKTOP_TRANSITION_HOOK + "startingWindow")
                     .setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
-                        if (chain.getThisObject() == desktopStartingActivity.get()) return null;
+                        if (WorkspacePlatformMethods.isWorkspaceLaunchPreview(
+                                chain.getThisObject(), workspaceStartingActivity.get())) return null;
                         return chain.proceed();
                     }));
             handles.add(module.hook(handleStartResult).setId(DESKTOP_TRANSITION_HOOK + "startResult")
                     .setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
-                        WorkspaceNativeSession launchedSession = desktopActivityResults.remove(chain.getArg(0));
+                        WorkspaceNativeSession launchedSession = stagedLaunches.remove(chain.getArg(0));
                         Object launchTransition = chain.getArg(transitionArgument);
                         if (launchedSession == null || launchedSession != session || launchTransition == null
+                                || chain.getArg(4) != null
                                 || (reportsIndependentLaunch && !(boolean) chain.getArg(3))) {
                             return chain.proceed();
                         }
-                        Object previous = desktopStartTransition.get();
+                        Object previous = workspaceStartTransition.get();
                         localTransitions.put(launchTransition, launchedSession);
-                        desktopStartTransition.set(launchTransition);
+                        workspaceStartTransition.set(launchTransition);
                         try {
                             return chain.proceed();
                         } finally {
-                            if (previous == null) desktopStartTransition.remove();
-                            else desktopStartTransition.set(previous);
+                            if (previous == null) workspaceStartTransition.remove();
+                            else workspaceStartTransition.set(previous);
                         }
                     }));
             handles.add(module.hook(requestStart).setId(DESKTOP_TRANSITION_HOOK + "requestStart")
@@ -750,16 +794,16 @@ final class WorkspaceSystemTaskEngine extends BroadcastReceiver {
                         Object pending = chain.getArg(0);
                         WorkspaceNativeSession current = session;
                         if (current == null || pending == null) return chain.proceed();
-                        boolean desktopLaunch = pending == desktopStartTransition.get();
-                        if (chain.getArg(3) != null) {
-                            if (desktopLaunch) localTransitions.remove(pending);
+                        boolean workspaceLaunch = pending == workspaceStartTransition.get();
+                        if (chain.getArg(2) != null || chain.getArg(3) != null) {
+                            if (workspaceLaunch) localTransitions.remove(pending);
                             return chain.proceed();
                         }
                         // WM creates a CHANGE with no trigger task when it cancels fixed rotation.
                         // Retain its draw synchronization while keeping Shell off the task surface.
                         boolean rotation = chain.getArg(1) == null && chain.getArg(2) == null
                                 && current.isFinishingHostedRotation() && type.getInt(pending) == TRANSIT_CHANGE;
-                        if (!desktopLaunch && !rotation) return chain.proceed();
+                        if (!workspaceLaunch && !rotation) return chain.proceed();
                         boolean enabled = playerEnabled != null && playerEnabled.getBoolean(pending);
                         localTransitions.put(pending, current);
                         try {
@@ -771,10 +815,11 @@ final class WorkspaceSystemTaskEngine extends BroadcastReceiver {
                             Log.w(TAG, "Cannot start local workspace transition", failure);
                             return chain.proceed();
                         }
-                        Log.i(TAG, "Started workspace " + (rotation ? "rotation" : "desktop")
+                        Log.i(TAG, "Started workspace " + (rotation ? "rotation" : "launch")
                                 + " transition locally: " + pending);
                         return pending;
                     }));
+            installHyperOsLaunchPreview(module, activity, handles);
             Log.i(TAG, "Installed local workspace transitions, launchArgs="
                     + handleStartResult.getParameterCount() + ", finishArgs=" + buildFinish.getParameterCount());
             return handles;
@@ -782,6 +827,25 @@ final class WorkspaceSystemTaskEngine extends BroadcastReceiver {
             for (HookHandle handle : handles) handle.unhook();
             Log.w(TAG, "Local workspace transitions unavailable", failure);
             return List.of();
+        }
+    }
+
+    private void installHyperOsLaunchPreview(XposedModule module, Class<?> activity, List<HookHandle> handles) {
+        try {
+            Method ready = WorkspacePlatformMethods.method(windowClass("PreStartingManager"),
+                    "setReadyForPreStarting", activity);
+            Field component = field(activity, "mActivityComponent");
+            ComponentName host = new ComponentName(WorkspaceWindowProtocol.APP, "com.hyper.onestep.MainActivity");
+            handles.add(module.hook(ready).setId(DESKTOP_TRANSITION_HOOK + "hyperOsLaunchPreview")
+                    .setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                        Object target = chain.getArg(0);
+                        return (target != null && host.equals(component.get(target)))
+                                || WorkspacePlatformMethods.isWorkspaceLaunchPreview(target, workspaceStartingActivity.get())
+                                ? null : chain.proceed();
+                    }));
+            Log.i(TAG, "Scoped HyperOS launch preview to native launches");
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError | HookFailedError unavailable) {
+            Log.d(TAG, "HyperOS launch preview hook unavailable", unavailable);
         }
     }
 
@@ -814,14 +878,19 @@ final class WorkspaceSystemTaskEngine extends BroadcastReceiver {
                         if (current == null || !current.canPreserveWorkspaceFrames()) return result;
                         if (owner != null && owner != current) return result;
                         try {
+                            Set<Object> participants = transitionParticipants(finished, targets, container, activity);
+                            SurfaceControl.Transaction startTransaction = start == null ? null
+                                    : (SurfaceControl.Transaction) start.get(finished);
+                            if (startTransaction != null && !participants.isEmpty()) {
+                                current.releaseNativeFreeformFrames(participants, startTransaction);
+                            }
                             if (owner == current) {
-                                if (start != null && start.get(finished) instanceof SurfaceControl.Transaction transaction) {
-                                    current.preserveWorkspaceFrames(transaction);
+                                if (startTransaction != null) {
+                                    current.preserveWorkspaceFrames(startTransaction);
                                 }
                                 current.preserveWorkspaceFrames((SurfaceControl.Transaction) chain.getArg(0));
                                 framedTransitions.put(finished, current);
-                            } else if (current.ownsTransitionParticipant(
-                                    transitionParticipants(finished, targets, container, activity))) {
+                            } else if (current.ownsTransitionParticipant(participants)) {
                                 // Shell can apply its transaction after the workspace has changed slots or exited.
                                 framedTransitions.put(finished, current);
                             }
@@ -932,6 +1001,7 @@ final class WorkspaceSystemTaskEngine extends BroadcastReceiver {
                             && method.getParameterTypes()[0] == record && method.getParameterTypes()[1] == record)
                     .reduce((first, second) -> { throw new IllegalStateException("Ambiguous startActivityInner"); })
                     .orElseThrow(() -> new NoSuchMethodException("startActivityInner"));
+            int optionsIndex = Arrays.asList(startInner.getParameterTypes()).indexOf(ActivityOptions.class);
             Field requestField = field(starter, "mRequest");
             Field pendingIntent = field(requestType, "originatingPendingIntent");
             Field realCaller = field(requestType, "realCallingUid");
@@ -950,6 +1020,8 @@ final class WorkspaceSystemTaskEngine extends BroadcastReceiver {
                         if (current == null) return chain.proceed();
                         Object starterInstance = chain.getThisObject();
                         Object activity = chain.getArg(0);
+                        if (optionsIndex >= 0 && WorkspacePlatformMethods.hasNativeLaunchPlacement(
+                                (ActivityOptions) chain.getArg(optionsIndex))) return chain.proceed();
                         Object request = requestField.get(starterInstance);
                         boolean fromSender = pendingIntent.get(request) != null;
                         Intent launch = (Intent) intent.get(activity);
@@ -958,9 +1030,9 @@ final class WorkspaceSystemTaskEngine extends BroadcastReceiver {
                         if (confirmation != null) {
                             // Let the system complete its checked start, then frame the actual task
                             // before ActivityStarter finishes the transition.
-                            Object previous = desktopStartingActivity.get();
+                            Object previous = workspaceStartingActivity.get();
                             platform.deferWindowLayout();
-                            if (localTransitions) desktopStartingActivity.set(activity);
+                            if (localTransitions) workspaceStartingActivity.set(activity);
                             try {
                                 int result = (int) chain.proceed();
                                 if (result == success || result == taskToFront || result == deliveredToTop) {
@@ -971,15 +1043,15 @@ final class WorkspaceSystemTaskEngine extends BroadcastReceiver {
                                                 ? activity : lastStarted.get(starterInstance);
                                         boolean staged = current.stageConfirmedLaunch(confirmation, launched,
                                                 targetTask.get(starterInstance), activity, launch);
-                                        if (staged && localTransitions) desktopActivityResults.put(activity, current);
+                                        if (staged && localTransitions) stagedLaunches.put(activity, current);
                                     } catch (ReflectiveOperationException | RuntimeException | LinkageError failure) {
                                         Log.w(TAG, "Cannot stage confirmed workspace launch", failure);
                                     }
                                 }
                                 return result;
                             } finally {
-                                if (previous == null) desktopStartingActivity.remove();
-                                else desktopStartingActivity.set(previous);
+                                if (previous == null) workspaceStartingActivity.remove();
+                                else workspaceStartingActivity.set(previous);
                                 platform.continueWindowLayout();
                             }
                         }
@@ -987,17 +1059,32 @@ final class WorkspaceSystemTaskEngine extends BroadcastReceiver {
                         IBinder cookie = cookieValue instanceof IBinder candidate && current.isPendingLaunch(candidate)
                                 ? candidate : current.issuingPromptCookie(activity, launch);
                         if (cookie != null) {
-                            int result = (int) chain.proceed();
-                            if (result == success) current.recordLaunchConfirmation(cookie, activity, launch);
-                            if (result == taskToFront || result == deliveredToTop) {
-                                try {
-                                    Object launched = lastStarted == null ? null : lastStarted.get(starterInstance);
-                                    current.recordReusedLaunch(cookie, launched, targetTask.get(starterInstance));
-                                } catch (ReflectiveOperationException | RuntimeException failure) {
-                                    Log.w(TAG, "Cannot resolve the reused workspace launch task", failure);
+                            Object previous = workspaceStartingActivity.get();
+                            boolean local = localTransitions && current.isRequestedLaunchTarget(cookie, activity, launch);
+                            if (local) workspaceStartingActivity.set(activity);
+                            try {
+                                int result = (int) chain.proceed();
+                                if (result == success && current.recordLaunchConfirmation(cookie, activity, launch)) {
+                                    return result;
+                                }
+                                if (result == success || result == taskToFront || result == deliveredToTop) {
+                                    try {
+                                        Object launched = result == success || lastStarted == null
+                                                ? activity : lastStarted.get(starterInstance);
+                                        boolean staged = current.stageRequestedLaunch(cookie, launched,
+                                                targetTask.get(starterInstance), activity, launch);
+                                        if (staged && local) stagedLaunches.put(activity, current);
+                                    } catch (ReflectiveOperationException | RuntimeException | LinkageError failure) {
+                                        Log.w(TAG, "Cannot stage the requested workspace launch", failure);
+                                    }
+                                }
+                                return result;
+                            } finally {
+                                if (local) {
+                                    if (previous == null) workspaceStartingActivity.remove();
+                                    else workspaceStartingActivity.set(previous);
                                 }
                             }
-                            return result;
                         }
                         if (launch == null || resultTo.get(activity) != null
                                 || platform.isSharePanelActivity(activity)
@@ -1009,20 +1096,20 @@ final class WorkspaceSystemTaskEngine extends BroadcastReceiver {
                         if (frame == null) return chain.proceed();
 
                         // Run the original checked request with its actual sender, URI grants and extras.
-                        Object previous = desktopStartingActivity.get();
-                        if (localTransitions) desktopStartingActivity.set(activity);
+                        Object previous = workspaceStartingActivity.get();
+                        if (localTransitions) workspaceStartingActivity.set(activity);
                         int result;
                         try {
                             result = (int) chain.proceed();
                         } finally {
-                            if (previous == null) desktopStartingActivity.remove();
-                            else desktopStartingActivity.set(previous);
+                            if (previous == null) workspaceStartingActivity.remove();
+                            else workspaceStartingActivity.set(previous);
                         }
                         if (result == success || result == taskToFront || result == deliveredToTop) {
                             try {
                                 boolean staged = current.stageDesktopActivity(activity,
                                         targetTask.get(starterInstance), frame);
-                                if (staged && localTransitions) desktopActivityResults.put(activity, current);
+                                if (staged && localTransitions) stagedLaunches.put(activity, current);
                             } catch (ReflectiveOperationException | RemoteException | RuntimeException failure) {
                                 Log.w(TAG, "Cannot stage workspace desktop activity", failure);
                             }
@@ -1441,6 +1528,7 @@ final class WorkspaceSystemTaskEngine extends BroadcastReceiver {
             if (Build.VERSION.SDK_INT >= 34) {
                 IntentFilter commands = new IntentFilter(WorkspaceWindowProtocol.CONNECT);
                 commands.addAction(WorkspaceGestureBlacklist.UPDATE);
+                commands.addAction(WorkspaceWindowProtocol.CAPTURE_TILE_TASK);
                 system.registerReceiver(this, commands, Context.RECEIVER_EXPORTED);
             } else {
                 registerLegacyCommands(system);
@@ -1523,6 +1611,13 @@ final class WorkspaceSystemTaskEngine extends BroadcastReceiver {
                 WorkspaceGestureBlacklist.applyUpdate(system, intent);
                 return;
             }
+            if (WorkspaceWindowProtocol.CAPTURE_TILE_TASK.equals(action)) {
+                if (isOrderedBroadcast() && gesture != null && platform != null) {
+                    WorkspaceLaunch.ForegroundTask task = gesture.captureForTile(system);
+                    if (task != null) setResult(android.app.Activity.RESULT_OK, null, WorkspaceLaunch.encodeForegroundTask(task));
+                }
+                return;
+            }
             if (!WorkspaceWindowProtocol.CONNECT.equals(action)) return;
             connect(intent.getExtras(), uid);
         } catch (RuntimeException | android.content.pm.PackageManager.NameNotFoundException failure) {
@@ -1582,8 +1677,9 @@ final class WorkspaceSystemTaskEngine extends BroadcastReceiver {
                     reportConnection(host, "previous_session_busy", "正在等待上一个工作台会话归还任务");
                     return;
                 }
-                current = new WorkspaceNativeSession(loader, main, platform,
-                        gesture, host, uid, callback, returnedTasks, this::onClosed, windowImeInsetsHook != null);
+                current = new WorkspaceNativeSession(loader, main, platform, gesture, host, uid, callback,
+                        returnedTasks, this::onClosed, windowImeInsetsHook != null,
+                        isHookInstalled("inputCrop") && isHookInstalled("inputSink") && windowTouchGate != null);
                 session = current;
             }
             current.connect();
@@ -1627,6 +1723,20 @@ final class WorkspaceSystemTaskEngine extends BroadcastReceiver {
 
     String systemTouchOwnerAt(float x, float y) {
         synchronized (platform.lock) { return platform.systemTouchOwnerAt(x, y); }
+    }
+
+    boolean moveWindowCovers(float x, float y) {
+        synchronized (platform.lock) {
+            WorkspaceNativeSession current = session;
+            return current != null && current.moveWindowCovers(x, y);
+        }
+    }
+
+    boolean pinnedContentCovers(float x, float y) {
+        synchronized (platform.lock) {
+            WorkspaceNativeSession current = session;
+            return current != null && current.pinnedContentCovers(x, y);
+        }
     }
 
     boolean isWorkspaceActiveForHyperDrag() {

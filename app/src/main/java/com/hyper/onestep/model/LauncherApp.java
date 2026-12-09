@@ -16,6 +16,9 @@ public final class LauncherApp {
     public final UserHandle userHandle;
     private final boolean systemHome;
     private final String launchCategory;
+    private final String flattenedComponent;
+    private final String key;
+    private final int userId;
 
     public LauncherApp(String label, ComponentName componentName, Drawable icon) {
         this(label, componentName, icon, Process.myUserHandle());
@@ -51,6 +54,9 @@ public final class LauncherApp {
         this.userHandle = userHandle == null ? Process.myUserHandle() : userHandle;
         this.systemHome = systemHome;
         this.launchCategory = launchCategory;
+        this.userId = this.userHandle.hashCode();
+        this.flattenedComponent = componentName.flattenToString();
+        this.key = flattenedComponent + "@" + userId;
     }
 
     public Intent createLaunchIntent() {
@@ -80,15 +86,15 @@ public final class LauncherApp {
     }
 
     public String componentKey() {
-        return componentName.flattenToString();
+        return flattenedComponent;
     }
 
     public String instanceKey() {
-        return componentKey() + "@" + userId();
+        return key;
     }
 
     public int userId() {
-        return userHandle.hashCode();
+        return userId;
     }
 
     public boolean isSameInstance(LauncherApp other) {

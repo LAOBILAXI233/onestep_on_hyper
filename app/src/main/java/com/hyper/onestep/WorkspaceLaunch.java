@@ -18,6 +18,7 @@ public final class WorkspaceLaunch {
     public static final int RIGHT = 1;
     private static final String DESKTOP_ACTION = BuildConfig.APPLICATION_ID + ".action.OPEN_FROM_HOME";
     private static final String ICON_ACTION = BuildConfig.APPLICATION_ID + ".action.OPEN_EMPTY_WORKSPACE";
+    private static final String TILE_ACTION = BuildConfig.APPLICATION_ID + ".action.OPEN_WORKSPACE_FROM_TILE";
     private static final String GESTURE_ACTION = BuildConfig.APPLICATION_ID + ".action.OPEN_WORKSPACE";
     private static final String SIDE = "com.hyper.onestep.extra.WORKSPACE_SIDE";
     private static final String FOREGROUND_TASK = "com.hyper.onestep.extra.FOREGROUND_TASK";
@@ -39,6 +40,10 @@ public final class WorkspaceLaunch {
     public static Intent createGestureIntent(int side, ForegroundTask task) {
         Intent intent = createIntent(side).setAction(GESTURE_ACTION)
                 .addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION);
+        return intent.putExtra(FOREGROUND_TASK, encodeForegroundTask(task));
+    }
+
+    public static Bundle encodeForegroundTask(ForegroundTask task) {
         Bundle identity = new Bundle();
         identity.putInt("taskId", task.taskId());
         identity.putParcelable("user", task.user());
@@ -46,13 +51,22 @@ public final class WorkspaceLaunch {
         identity.putParcelable("topActivity", task.topActivity());
         identity.putLong("capturedAt", task.capturedAtUptimeMillis());
         identity.putBoolean("home", task.home());
-        return intent.putExtra(FOREGROUND_TASK, identity);
+        return identity;
+    }
+
+    static Intent createTileIntent(Bundle identity) {
+        Intent intent = createIntent(RIGHT).setAction(TILE_ACTION)
+                .addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION)
+                .putExtra(FOREGROUND_TASK, identity);
+        return readForegroundTask(intent) != null ? intent : null;
     }
 
     /** Pass the framework caller for this exact delivery. Revalidate the captured task in system_server before use. */
     @TargetApi(35)
     public static ForegroundTask foregroundTask(Intent intent, ComponentCaller caller) {
-        if (caller == null || caller.getUid() != Process.SYSTEM_UID) return null;
+        // A tile enters the non-exported activity through our own PendingIntent.
+        // The system session still requires a matching, fresh one-time capture.
+        if (!isTileLaunch(intent) && (caller == null || caller.getUid() != Process.SYSTEM_UID)) return null;
         return readForegroundTask(intent);
     }
 
@@ -62,7 +76,7 @@ public final class WorkspaceLaunch {
     }
 
     private static ForegroundTask readForegroundTask(Intent intent) {
-        if (intent == null || !GESTURE_ACTION.equals(intent.getAction())
+        if (intent == null || (!GESTURE_ACTION.equals(intent.getAction()) && !isTileLaunch(intent))
                 || !COMPONENT.equals(intent.getComponent())) return null;
         try {
             if (triggerSide(intent) == NO_SIDE) return null;
@@ -89,7 +103,11 @@ public final class WorkspaceLaunch {
     // Reject a legacy HOME gesture if the previous hook is still loaded and sends no task.
     static boolean requiresForegroundTask(Intent intent) {
         return intent != null && (GESTURE_ACTION.equals(intent.getAction())
-                || DESKTOP_ACTION.equals(intent.getAction()));
+                || DESKTOP_ACTION.equals(intent.getAction()) || isTileLaunch(intent));
+    }
+
+    private static boolean isTileLaunch(Intent intent) {
+        return intent != null && TILE_ACTION.equals(intent.getAction());
     }
 
     static int triggerSide(Intent intent) {

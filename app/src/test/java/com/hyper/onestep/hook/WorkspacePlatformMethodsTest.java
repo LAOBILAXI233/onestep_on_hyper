@@ -1,11 +1,33 @@
 package com.hyper.onestep.hook;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertThrows;
+import static org.junit.Assert.assertTrue;
 
 import org.junit.Test;
 
 public class WorkspacePlatformMethodsTest {
+    @Test
+    public void explicitNativePlacementKeepsOriginalLaunchOptions() {
+        assertTrue(WorkspacePlatformMethods.hasNativeLaunchPlacement(5, 0, false, -1f));
+        assertTrue(WorkspacePlatformMethods.hasNativeLaunchPlacement(0, -1, false, 0.7f));
+        assertTrue(WorkspacePlatformMethods.hasNativeLaunchPlacement(0, 0, true, -1f));
+        assertTrue(WorkspacePlatformMethods.hasNativeLaunchPlacement(0, 19, false, -1f));
+        assertFalse(WorkspacePlatformMethods.hasNativeLaunchPlacement(0, -1, false, -1f));
+        assertFalse(WorkspacePlatformMethods.hasNativeLaunchPlacement(1, 0, false, -1f));
+    }
+
+    @Test
+    public void suppressesOnlyTheLaunchPreviewOfTheActivityStagedByVan() {
+        Object application = new Object();
+        Object systemPrompt = new Object();
+        assertTrue(WorkspacePlatformMethods.isWorkspaceLaunchPreview(application, application));
+        assertFalse(WorkspacePlatformMethods.isWorkspaceLaunchPreview(systemPrompt, application));
+        assertFalse(WorkspacePlatformMethods.isWorkspaceLaunchPreview(application, null));
+        assertFalse(WorkspacePlatformMethods.isWorkspaceLaunchPreview(null, null));
+    }
+
     @Test
     public void usesTaskFragmentOnlyWhenItOwnsTheTask() {
         assertEquals(TaskFragment.class, WorkspacePlatformMethods.taskFragmentOrTask(FragmentTask.class));

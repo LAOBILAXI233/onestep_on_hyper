@@ -115,7 +115,7 @@ public class PhotoLineSubView extends FrameLayout {
                     contentUri = DragHelper.resolveContentUri(mContext, new File(imageInfo.filePath));
                 }
                 if (contentUri == null) return false;
-                return DragHelper.dragPanelImage(v, contentUri, imageInfo.mimeType);
+                return DragHelper.dragPanelAttachment(v, contentUri, imageInfo.mimeType);
             }
         });
         if(mCallBack != null) {

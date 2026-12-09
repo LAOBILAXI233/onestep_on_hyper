@@ -3,11 +3,11 @@
     <string name="scroll_to_top">回到頂部</string>
     <string name="topbar_photo">最近媒體</string>
     <string name="topbar_file">近期文件</string>
-    <string name="topbar_clipboard">剪貼板</string>
+    <string name="topbar_clipboard">中轉站</string>
     <string name="topbar_bookmark">收藏</string>
     <string name="title_photo">最近媒體</string>
     <string name="title_file">最近接收和處理的文件</string>
-    <string name="title_clipboard">最近剪切和複製的文字</string>
+    <string name="title_clipboard">中轉站</string>
     <string name="title_bookmark">最近書簽</string>
     <string name="add_application_shortcut">點擊添加應用快捷方式</string>
     <string name="add_contact_dingding">釘釘聯絡人</string>
@@ -17,10 +17,10 @@
     <string name="open_gallery">打開相簿</string>
     <string name="title_confirm_delete_history_photo">清空記錄後不會刪除媒體檔案</string>
     <string name="title_confirm_delete_history_file">清空記錄後不會刪除檔案</string>
-    <string name="title_confirm_delete_history_clipboard">清空剪貼板內容將無法恢復</string>
+    <string name="title_confirm_delete_history_clipboard">清空中轉站內容將無法復原</string>
     <string name="title_confirm_delete_bookmark">清空收藏內容將無法恢復</string>
     <string name="clear">清空</string>
-    <string name="delete_clipboard_item">刪除這條剪貼板內容</string>
+    <string name="delete_clipboard_item">刪除這筆中轉站內容</string>
     <string name="add_wechat_hint">進入微信，在微信好友詳情界面點擊右上角三點圖示，選擇將好友“添加到桌面”</string>
 
     <string name="back_text">返回</string>
@@ -33,8 +33,11 @@
     <string name="photo_empty_hint">最近的圖片、GIF 和影片會顯示在這裡</string>
     <string name="file_empty_text">文件記錄為空</string>
     <string name="file_empty_hint">最近接收和處理的文件將會出現在這裡</string>
-    <string name="clipboard_empty_text">剪貼板為空</string>
-    <string name="clipboard_empty_hint">最近剪切和複製的文字將會出現在這裡</string>
+    <string name="clipboard_empty_text">中轉站是空的</string>
+    <string name="clipboard_empty_hint">把文字、圖片或檔案拖入中轉站。最近複製的內容也會出現在這裡。</string>
+    <string name="transfer_station_file_copied">已複製檔案</string>
+    <string name="transfer_station_saved">已存入中轉站</string>
+    <string name="transfer_station_save_failed">無法存入中轉站</string>
 
     <!-- pending event -->
     <string name="pending_ongoing">正在處理</string>

@@ -371,6 +371,22 @@ public final class OneStepSettingsStore {
         preferences.edit().putString(PREF_APP_LAUNCH_COUNTS, root.toString()).apply();
     }
 
+    public record DockOptions(boolean hideComponents, boolean hideAppList, boolean forceStop, boolean glass) {}
+
+    public DockOptions loadDockOptions() {
+        return new DockOptions(preferences.getBoolean("dock_hide_components", false),
+                preferences.getBoolean("dock_hide_app_list", false),
+                preferences.getBoolean("dock_swipe_force_stop", false),
+                preferences.getBoolean("dock_apple_glass", false));
+    }
+
+    public void saveDockOptions(DockOptions options) {
+        preferences.edit().putBoolean("dock_hide_components", options.hideComponents())
+                .putBoolean("dock_hide_app_list", options.hideAppList())
+                .putBoolean("dock_swipe_force_stop", options.forceStop())
+                .putBoolean("dock_apple_glass", options.glass()).apply();
+    }
+
     public void saveTopComponentsVisible(boolean visible) {
         preferences.edit().putBoolean(PREF_TOP_COMPONENTS_VISIBLE, visible).apply();
     }

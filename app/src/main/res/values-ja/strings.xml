@@ -3,11 +3,11 @@
 
     <string name="topbar_photo">メディア</string>
     <string name="topbar_file">ファイル</string>
-    <string name="topbar_clipboard">ボード</string>
+    <string name="topbar_clipboard">一時保管</string>
     <string name="topbar_bookmark">ブックマーク</string>
     <string name="title_photo">最近のメディア</string>
     <string name="title_file">最近のファイル</string>
-    <string name="title_clipboard">最近のクリップボードテキスト</string>
+    <string name="title_clipboard">一時保管</string>
     <string name="title_bookmark">最近のブックマーク</string>
     <string name="add_application_shortcut">アプリショートカット作成</string>
     <string name="add_contact_dingding">Dingding連絡先</string>
@@ -17,7 +17,7 @@
     <string name="open_gallery">アルバムを開く</string>
     <string name="title_confirm_delete_history_photo">履歴を消去してもメディアファイルは削除されません</string>
     <string name="title_confirm_delete_history_file">履歴のクリアではファイルは削除されません</string>
-    <string name="title_confirm_delete_history_clipboard">クリップボードをクリアすると復元できません</string>
+    <string name="title_confirm_delete_history_clipboard">一時保管の内容をすべて削除しますか？</string>
     <string name="title_confirm_delete_bookmark">ブックマーク内容をクリアすると復元できません</string>
     <string name="clear">消去</string>
     <string name="add_wechat_hint">WeChatを開き友人詳細ページの左上の三角アイコンから「ホーム画面に追加」を選択</string>
@@ -32,8 +32,11 @@
     <string name="photo_empty_hint">最近の画像と動画がここに表示されます</string>
     <string name="file_empty_text">ファイル履歴はありません</string>
     <string name="file_empty_hint">最近受け取ったり編集したファイルはここに表示されます</string>
-    <string name="clipboard_empty_text">クリップボードなし</string>
-    <string name="clipboard_empty_hint">最近切り取ったりコピーしたテキストはここに表示されます</string>
+    <string name="clipboard_empty_text">一時保管は空です</string>
+    <string name="clipboard_empty_hint">抽出したテキストや画像をここにドロップできます。最近コピーした項目も表示されます。</string>
+    <string name="transfer_station_saved">一時保管に保存しました</string>
+    <string name="transfer_station_save_failed">一時保管に保存できませんでした</string>
+    <string name="delete_clipboard_item">一時保管からこの項目を削除</string>
 
     <!-- pending event -->
     <string name="pending_ongoing">処理中...</string>

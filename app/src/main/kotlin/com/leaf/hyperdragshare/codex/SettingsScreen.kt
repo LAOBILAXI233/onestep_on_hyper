@@ -344,7 +344,11 @@ private fun MainPage(
                     )
                     SliderPreference(
                         title = "长按时间",
-                        summary = "按住超过设定时间后开始识别",
+                        summary = if (settings.twoFingerLongPress) {
+                            "从第二指按下开始计时"
+                        } else {
+                            "按住超过设定时间后开始识别"
+                        },
                         value = accessibilityLongPressTimeout,
                         valueText = "${accessibilityLongPressTimeout.roundToInt()} ms",
                         valueRange = DragShareSettings.MIN_ACCESSIBILITY_LONG_PRESS_TIMEOUT_MILLIS.toFloat()
@@ -630,6 +634,14 @@ private fun MainPage(
             item(key = "touch-preferences") {
                 Card(modifier = Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp)) {
                     SwitchPreference(
+                        title = "双指长按触发",
+                        summary = "第一指按住要分享的内容，再用第二指一起按住。预览出现后用第一指拖动",
+                        checked = settings.twoFingerLongPress,
+                        onCheckedChange = { checked ->
+                            persist(copySettings(settings, twoFingerLongPress = checked))
+                        },
+                    )
+                    SwitchPreference(
                         title = "拖拽常驻",
                         summary = "开启后，退出 VanStep 仍可长按提取文字和图片",
                         checked = settings.residentEnabled,
@@ -639,7 +651,11 @@ private fun MainPage(
                     )
                     SwitchPreference(
                         title = "阻止背景滑动",
-                        summary = "关闭后，第一指拖动内容，第二指可以滚动原页面",
+                        summary = if (settings.twoFingerLongPress) {
+                            "关闭后，预览出现时可松开第二指，再按下滚动原页面"
+                        } else {
+                            "关闭后，第一指拖动内容，第二指可以滚动原页面"
+                        },
                         checked = settings.blockBackgroundScroll,
                         onCheckedChange = { checked ->
                             persist(copySettings(settings, blockBackgroundScroll = checked))
@@ -1690,6 +1706,7 @@ private fun copySettings(
     logDestination: Int = current.logDestination,
     masterEnabled: Boolean = current.masterEnabled,
     residentEnabled: Boolean = current.residentEnabled,
+    twoFingerLongPress: Boolean = current.twoFingerLongPress,
 ): DragShareSettings = DragShareSettings(
     colorMode,
     uiStyle,
@@ -1718,6 +1735,7 @@ private fun copySettings(
     logDestination,
     masterEnabled,
     residentEnabled,
+    twoFingerLongPress,
 )
 
 @Suppress("DEPRECATION")

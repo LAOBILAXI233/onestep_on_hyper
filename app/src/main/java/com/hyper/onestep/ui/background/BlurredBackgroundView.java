@@ -26,6 +26,7 @@ public final class BlurredBackgroundView extends View {
     private final BooleanSupplier shouldDeferApply;
     private final BooleanSupplier destroyed;
     private Bitmap backgroundBitmap;
+    private Runnable backdropChanged;
     private boolean blurEnabled = true;
     private int cachedWidth;
     private int cachedHeight;
@@ -42,6 +43,11 @@ public final class BlurredBackgroundView extends View {
         this.shouldDeferApply = shouldDeferApply;
         this.destroyed = destroyed;
     }
+
+    // Read only on the UI thread; the Dock samples this app-owned layer, never other windows.
+    public Bitmap getGlassBackdrop() { return backgroundBitmap; }
+
+    public void setOnGlassBackdropChanged(Runnable listener) { backdropChanged = listener; }
 
     public void refreshBackground() {
         clearCache();
@@ -123,8 +129,10 @@ public final class BlurredBackgroundView extends View {
         }
         backgroundBuildPending = false;
         if (result != null) {
-            recycleBitmap(backgroundBitmap);
+            // A Drawable/display list can still reference the published bitmap.
+            // Let Android release the old instance once its last consumer is done.
             backgroundBitmap = result;
+            if (backdropChanged != null) backdropChanged.run();
         }
         cachedWidth = width;
         cachedHeight = height;

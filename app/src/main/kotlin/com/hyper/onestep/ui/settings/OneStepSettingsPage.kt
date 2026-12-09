@@ -108,6 +108,7 @@ import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.findViewTreeSavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
+import com.hyper.onestep.data.settings.OneStepSettingsStore.DockOptions
 import com.hyper.onestep.BuildConfig
 import com.hyper.onestep.MainActivity
 import com.hyper.onestep.data.settings.WorkspaceGestureBlacklist
@@ -172,6 +173,9 @@ class OneStepSettingsPage(
 ) {
 
     internal class UiState {
+        var dockOptions by mutableStateOf(
+            DockOptions(false, false, false, false)
+        )
         var triggerAreaPct by mutableIntStateOf(80)
         var cornerSensitivityPct by mutableIntStateOf(100)
         var navMarginPct by mutableIntStateOf(80)
@@ -379,6 +383,7 @@ class OneStepSettingsPage(
         state.stripSpacingPct = callbacks.topAppStripSpacingScalePct()
         state.stripPaddingPct = callbacks.topAppStripVerticalPaddingScalePct()
         state.topComponentsVisible = callbacks.topComponentsVisible()
+        state.dockOptions = callbacks.dockOptions()
         state.topComponentScalePct = callbacks.topComponentScalePct()
         state.statusBarSpacingEnabled = callbacks.statusBarSpacingEnabled()
         state.bottomGestureSpacingEnabled = callbacks.bottomGestureSpacingEnabled()
@@ -488,7 +493,7 @@ class OneStepSettingsPage(
 }
 
 private enum class VanRoute {
-    Main, HyperDrag, AppList, GestureBlacklist, ShareTargets, Experimental, Diagnostics,
+    Main, HyperDrag, AppList, Dock, GestureBlacklist, ShareTargets, Experimental, Diagnostics,
     ShellCommands, About, License,
 }
 
@@ -523,6 +528,10 @@ internal fun VanStepSettingsApp(page: OneStepSettingsPage) {
                     onClose = { page.hide() },
                 )
                 VanRoute.HyperDrag -> HyperDragPage(
+                    page = page,
+                    onBack = { backStack.removeAt(backStack.lastIndex) },
+                )
+                VanRoute.Dock -> DockSettingsPage(
                     page = page,
                     onBack = { backStack.removeAt(backStack.lastIndex) },
                 )
@@ -699,6 +708,11 @@ private fun MainPage(
                         summary = "选择顶部图标栏显示的应用并调整顺序",
                         endActions = { DialogValueText(page.topAppListLabel()) },
                         onClick = { onOpenRoute(VanRoute.AppList) },
+                    )
+                    ArrowPreference(
+                        title = stringResource(R.string.workspace_dock_menu),
+                        summary = stringResource(R.string.workspace_dock_menu_summary),
+                        onClick = { onOpenRoute(VanRoute.Dock) },
                     )
                     ArrowPreference(
                         title = "应用列表排序",
@@ -1193,6 +1207,48 @@ private fun TopAppSortModeDialog(
                     page.callbacks.applyTopAppListSortMode(mode)
                     page.syncFromCallbacks()
                     onDismiss()
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DockSettingsPage(page: OneStepSettingsPage, onBack: () -> Unit) {
+    val options = page.state.dockOptions
+    fun save(hideComponents: Boolean, hideAppList: Boolean, forceStop: Boolean, glass: Boolean) {
+        val next = DockOptions(hideComponents, hideAppList, forceStop, glass)
+        page.state.dockOptions = next
+        page.callbacks.saveDockOptions(next)
+    }
+    PageScaffold(title = stringResource(R.string.workspace_dock_menu), onBack = onBack) {
+        LazyColumn(modifier = Modifier.fillMaxSize()) {
+            item(key = "dock-options") {
+                Card(modifier = Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp)) {
+                    SwitchPreference(
+                        title = stringResource(R.string.workspace_dock_hide_components),
+                        summary = stringResource(R.string.workspace_dock_hide_components_summary),
+                        checked = options.hideComponents(),
+                        onCheckedChange = { save(it, options.hideAppList(), options.forceStop(), options.glass()) },
+                    )
+                    SwitchPreference(
+                        title = stringResource(R.string.workspace_dock_hide_app_list),
+                        summary = stringResource(R.string.workspace_dock_hide_app_list_summary),
+                        checked = options.hideAppList(),
+                        onCheckedChange = { save(options.hideComponents(), it, options.forceStop(), options.glass()) },
+                    )
+                    SwitchPreference(
+                        title = stringResource(R.string.workspace_dock_force_stop),
+                        summary = stringResource(R.string.workspace_dock_force_stop_summary),
+                        checked = options.forceStop(),
+                        onCheckedChange = { save(options.hideComponents(), options.hideAppList(), it, options.glass()) },
+                    )
+                    SwitchPreference(
+                        title = stringResource(R.string.workspace_dock_glass),
+                        summary = stringResource(R.string.workspace_dock_glass_summary),
+                        checked = options.glass(),
+                        onCheckedChange = { save(options.hideComponents(), options.hideAppList(), options.forceStop(), it) },
+                    )
                 }
             }
         }

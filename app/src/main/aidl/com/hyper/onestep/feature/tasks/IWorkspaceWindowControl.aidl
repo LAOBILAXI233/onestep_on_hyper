@@ -3,6 +3,7 @@ package com.hyper.onestep.feature.tasks;
 import android.app.PendingIntent;
 import android.content.ComponentName;
 import android.graphics.Rect;
+import android.hardware.HardwareBuffer;
 import android.os.IBinder;
 import com.hyper.onestep.feature.tasks.IWorkspaceRecentsCallback;
 import com.hyper.onestep.feature.tasks.WorkspaceRunningTask;
@@ -45,4 +46,14 @@ interface IWorkspaceWindowControl {
     oneway void setPreserveTaskCanvas(boolean enabled) = 29;
     oneway void setWindowImeEnabled(boolean enabled) = 30;
     boolean supportsParkedReattachment() = 31;
+    oneway void placeWithPinnedWindow(in int[] slots, in long[] requests, in List<Rect> frames,
+                     int interactiveSlot, boolean settled, int mainSlot, int pinnedSlot) = 32;
+    boolean supportsPinnedWindow() = 33;
+    oneway void preserveCanvasForExchange(int firstSlot, long firstRequest, in Rect firstFrame,
+                                    int secondSlot, long secondRequest, in Rect secondFrame) = 34;
+    oneway void deferCanvasForPinnedResize() = 35;
+    oneway void setDockPresentation(boolean enabled) = 36;
+    int dismissDockTask(in ComponentName component, int userId, int preferredTaskId, boolean forceStop) = 37;
+    @nullable HardwareBuffer captureDockPreview(in ComponentName component, int userId, int preferredTaskId) = 38;
+    boolean ownsEdgeBackGestureAt(float x, float y, long downTime) = 39;
 }

@@ -31,7 +31,7 @@ final class OneStepGlobalGestureHook {
     private final Method disableStartingWindow;
     private final UserHandle currentUser;
     private static final ForegroundTaskLookup TASK_LOOKUP = ForegroundTaskLookup.resolve();
-    private EntryTarget pending;
+    private final WorkspaceForegroundCapture<EntryTarget> pending = new WorkspaceForegroundCapture<>();
 
     private OneStepGlobalGestureHook() throws ReflectiveOperationException {
         startAsUser = Context.class.getMethod("startActivityAsUser",
@@ -82,7 +82,7 @@ final class OneStepGlobalGestureHook {
                 return false;
             }
             if (Build.VERSION.SDK_INT >= 35) options.setShareIdentityEnabled(true);
-            pending = target;
+            remember(target);
             Intent intent = WorkspaceLaunch.createGestureIntent(side, target.task());
             startAsUser.invoke(context, intent,
                     options.toBundle(), currentUser);
@@ -90,12 +90,24 @@ final class OneStepGlobalGestureHook {
                     + ", task=" + target.task().taskId() + ", home=" + target.home());
             return true;
         } catch (ReflectiveOperationException | RuntimeException e) {
-            pending = null;
+            pending.clear();
             Log.w(TAG, "Workspace gesture launch failed", e);
             return false;
         } finally {
             Binder.restoreCallingIdentity(identity);
         }
+    }
+
+    synchronized WorkspaceLaunch.ForegroundTask captureForTile(Context context) {
+        KeyguardManager keyguard = context.getSystemService(KeyguardManager.class);
+        if (keyguard == null || keyguard.isKeyguardLocked() || !WorkspaceActivation.isEnabled(context)) {
+            return null;
+        }
+        EntryTarget target = TASK_LOOKUP == null ? null : TASK_LOOKUP.capture();
+        if (target == null) return null;
+        remember(target);
+        Log.i(TAG, "Captured tile foreground task #" + target.task().taskId() + ", home=" + target.home());
+        return target.task();
     }
 
     private void suppressStartingWindow(ActivityOptions options) {
@@ -108,14 +120,12 @@ final class OneStepGlobalGestureHook {
     }
 
     synchronized EntryTarget claimForeground(int taskId, ComponentName topActivity, long capturedAt) {
-        EntryTarget target = pending;
-        if (target == null) return null;
+        return pending.claim(taskId, topActivity, capturedAt, SystemClock.uptimeMillis());
+    }
+
+    private void remember(EntryTarget target) {
         WorkspaceLaunch.ForegroundTask task = target.task();
-        long age = SystemClock.uptimeMillis() - capturedAt;
-        if (task.taskId() != taskId || !task.topActivity().equals(topActivity)
-                || task.capturedAtUptimeMillis() != capturedAt || age < 0 || age > 10_000) return null;
-        pending = null;
-        return target;
+        pending.remember(task.taskId(), task.topActivity(), task.capturedAtUptimeMillis(), target);
     }
 
     record EntryTarget(WorkspaceLaunch.ForegroundTask task, boolean home) {}

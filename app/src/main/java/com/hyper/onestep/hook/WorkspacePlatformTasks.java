@@ -14,6 +14,7 @@ import android.graphics.Point;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Region;
+import android.hardware.HardwareBuffer;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.IBinder;
@@ -56,8 +57,11 @@ final class WorkspacePlatformTasks {
     private static final int FULLSCREEN = 1;
     private static final int PINNED = 2;
     private static final String SYSTEM_UI = "com.android.systemui";
+    private static final String MIUI_SECURITY_CENTER = "com.miui.securitycenter";
     private static final int TYPE_STATUS_BAR = WindowManager.LayoutParams.FIRST_SYSTEM_WINDOW;
     private static final int TYPE_STATUS_BAR_ADDITIONAL = WindowManager.LayoutParams.FIRST_SYSTEM_WINDOW + 41;
+    // Hidden in the public SDK; MIUI places the touchable sidebar handle in a display overlay.
+    private static final int TYPE_DISPLAY_OVERLAY = WindowManager.LayoutParams.FIRST_SYSTEM_WINDOW + 26;
     private static final int HYPEROS_STATUS_BAR_TASK_LAYER = Integer.MAX_VALUE - 11;
     private static final int WORKSPACE_STATUS_BAR_LAYER = 100;
     private static final String REASON = "OneStep workspace";
@@ -79,10 +83,13 @@ final class WorkspacePlatformTasks {
     private final Method windowVisible;
     private final Method windowVisibleBounds;
     private final Method windowSecure;
+    private ToolsLayer promotedDockPreview;
     private final Method canCaptureSnapshot;
     private final Method shouldUseAppThemeSnapshot;
     private final Method windowFrame;
     private Method touchableWindowAt;
+    private final Method displayPolicy;
+    private final Method notificationShade;
     private final Field windowAttributes;
     private final Method imeContainer;
     private final Field imeWindow;
@@ -102,6 +109,9 @@ final class WorkspacePlatformTasks {
     private final Method activityUid;
     private final Field activityUser;
     private final Method topActivity;
+    private final Method findMainWindowWithoutStarting;
+    private final Method isWindowDrawn;
+    private final Method activityOrientation;
     private final Method rootActivity;
     private final Field activityComponent;
     private final Method deliverHomeIntent;
@@ -159,7 +169,9 @@ final class WorkspacePlatformTasks {
     private final Map<Object, FrameState> frames = new IdentityHashMap<>();
     private final Map<Object, SurfaceControl> sinkCrops = new WeakHashMap<>();
     private ToolsLayer promotedTools;
+    private ToolsLayer promotedDock;
     private ToolsLayer promotedDropTarget;
+    private ToolsLayer promotedMoveWindow;
     private ToolsLayer promotedTextPanel;
     private final Map<Object, StatusBarLayer> statusBarLayers = new IdentityHashMap<>();
 
@@ -167,8 +179,16 @@ final class WorkspacePlatformTasks {
         final SurfaceControl surface;
         boolean withheld;
         boolean transformed;
+        boolean holdingWorkspaceLeashFrame;
+        float lastPresentedScale;
+        final Rect lastPresentedSource = new Rect();
+        int workspaceTokenTurn;
+        String rotationDiagnostic;
+        String renderRoute;
+        float pinnedContentAspectRatio;
         boolean layered;
         boolean cropped;
+        boolean dockViewportClipped;
         SurfaceControl inputCrop;
         final Rect inputFrame = new Rect();
 
@@ -238,6 +258,7 @@ final class WorkspacePlatformTasks {
                            WorkspaceImeInsets imeInsets)
             throws ReflectiveOperationException {
         this.taskViewport = taskViewport;
+        Log.i(WorkspaceSystemTaskEngine.TAG, "Workspace rotation renderer: role-orientation-v3");
         Class<?> atms = Class.forName("com.android.server.wm.ActivityTaskManagerService", false, loader);
         Class<?> roots = Class.forName("com.android.server.wm.RootWindowContainer", false, loader);
         Class<?> display = Class.forName("com.android.server.wm.DisplayContent", false, loader);
@@ -283,6 +304,9 @@ final class WorkspacePlatformTasks {
         } catch (NoSuchMethodException unavailable) {
             Log.w(WorkspaceSystemTaskEngine.TAG, "Window hit-testing unavailable for HyperDrag");
         }
+        displayPolicy = optionalMethod(display, "getDisplayPolicy");
+        notificationShade = displayPolicy == null ? null
+                : optionalMethod(displayPolicy.getReturnType(), "getNotificationShade");
         windowAttributes = field(windows, "mAttrs");
         imeContainer = optionalMethod(display, "getImeContainer");
         imeWindow = optionalField(display, "mInputMethodWindow");
@@ -303,6 +327,10 @@ final class WorkspacePlatformTasks {
         activityUid = method(activities, "getUid");
         activityUser = optionalField(activities, "mUserId");
         topActivity = method(tasks, "topRunningActivityLocked");
+        findMainWindowWithoutStarting = optionalMethod(activities, "findMainWindow", boolean.class);
+        isWindowDrawn = optionalMethod(windows, "isDrawn");
+        Method orientation = optionalMethod(activities, "getOverrideOrientation");
+        activityOrientation = orientation != null ? orientation : optionalMethod(activities, "getRequestedOrientation");
         rootActivity = method(tasks, "getRootActivity");
         activityComponent = field(activities, "mActivityComponent");
         deliverHomeIntent = resolveHomeIntentDelivery(activities);
@@ -385,7 +413,8 @@ final class WorkspacePlatformTasks {
         taskStatusBarParent = statusBarParent;
         statusBarAssociation = statusBarParent == null ? null : StatusBarAssociation.resolve(loader);
         inputCrops = InputCropController.resolve(loader, display);
-        taskRotation = routesTaskOrientation ? TaskRotation.resolve(loader, display, containers, activities) : null;
+        taskRotation = routesTaskOrientation && activityOrientation != null
+                ? TaskRotation.resolve(loader, display, containers, activities, activityOrientation) : null;
         WorkspaceDiagnostics.info("task_platform", "taskBase=" + fragment.getSimpleName()
                 + " ensureVisibleArgs=" + ensureActivitiesVisible.getParameterCount()
                 + " animationLeash=" + (animationLeash == null ? "field" : "method")
@@ -610,6 +639,23 @@ final class WorkspacePlatformTasks {
 
     @SuppressWarnings("deprecation")
     List<WorkspaceRunningTask> runningTasks(int userId) throws ReflectiveOperationException {
+        List<RunningTaskInfo> running = profileRunningTasks(userId);
+        if (running == null) return null;
+        List<WorkspaceRunningTask> result = new ArrayList<>(running.size());
+        for (RunningTaskInfo task : running) {
+            WorkspaceRunningTask item = new WorkspaceRunningTask();
+            item.userId = (int) read(infoUser, task);
+            item.taskId = task.taskId;
+            item.launchComponent = task.baseIntent == null ? null : task.baseIntent.getComponent();
+            item.baseComponent = task.baseActivity;
+            item.topComponent = task.topActivity;
+            result.add(item);
+        }
+        return result;
+    }
+
+    @SuppressWarnings("deprecation")
+    private List<RunningTaskInfo> profileRunningTasks(int userId) throws ReflectiveOperationException {
         Context userContext = userId == Process.myUserHandle().hashCode() ? context
                 : (Context) method(Context.class, "createContextAsUser", UserHandle.class, int.class)
                         .invoke(context, userHandle(userId), 0);
@@ -620,19 +666,163 @@ final class WorkspacePlatformTasks {
         if (running == null) return null;
 
         List<UserHandle> profiles = users == null ? List.of() : users.getUserProfiles();
-        List<WorkspaceRunningTask> result = new ArrayList<>(running.size());
+        List<RunningTaskInfo> result = new ArrayList<>(running.size());
         for (RunningTaskInfo task : running) {
             if (task == null || !task.isRunning || task.topActivity == null) continue;
             int taskUser = (int) read(infoUser, task);
-            if (taskUser != userId && !profiles.contains(userHandle(taskUser))) continue;
-            WorkspaceRunningTask item = new WorkspaceRunningTask();
-            item.userId = taskUser;
-            item.launchComponent = task.baseIntent == null ? null : task.baseIntent.getComponent();
-            item.baseComponent = task.baseActivity;
-            item.topComponent = task.topActivity;
-            result.add(item);
+            if (taskUser == userId || profiles.contains(userHandle(taskUser))) result.add(task);
         }
         return result;
+    }
+
+    List<WorkspaceRunningTask> dockRunningTasks(int ownerUser) throws ReflectiveOperationException {
+        Context userContext = ownerUser == Process.myUserHandle().hashCode() ? context
+                : (Context) method(Context.class, "createContextAsUser", UserHandle.class, int.class)
+                        .invoke(context, userHandle(ownerUser), 0);
+        UserManager users = userContext.getSystemService(UserManager.class);
+        List<UserHandle> profiles = users == null ? List.of() : users.getUserProfiles();
+        List<Integer> allowedUsers = new ArrayList<>(profiles.size() + 1);
+        allowedUsers.add(ownerUser);
+        for (UserHandle profile : profiles) allowedUsers.add(profile.hashCode());
+        List<WorkspaceRunningTask> result = new ArrayList<>();
+        synchronized (lock) {
+            Object display = defaultDisplay();
+            if (display == null) return result;
+            call(findTask, display, (Predicate<Object>) task -> {
+                if (!isRegularDockTask(task)) return false;
+                RunningTaskInfo info = call(taskInfo, task);
+                ComponentName launch = info.baseIntent == null ? null : info.baseIntent.getComponent();
+                ComponentName owner = launch != null ? launch : info.baseActivity;
+                if (owner == null || info.topActivity == null) return false;
+                String pkg = owner.getPackageName();
+                if (WorkspaceWindowProtocol.APP.equals(pkg) || "android".equals(pkg)
+                        || "com.android.systemui".equals(pkg)) return false;
+                int taskUser = (int) read(infoUser, info);
+                if (!allowedUsers.contains(taskUser)) return false;
+                WorkspaceRunningTask item = new WorkspaceRunningTask();
+                item.taskId = info.taskId;
+                item.userId = taskUser;
+                item.launchComponent = launch;
+                item.baseComponent = sameDockPackage(info.baseActivity, pkg);
+                item.topComponent = sameDockPackage(info.topActivity, pkg);
+                result.add(item);
+                return false;
+            }, true);
+        }
+        return result;
+    }
+
+    private static ComponentName sameDockPackage(ComponentName component, String pkg) {
+        return component != null && pkg.equals(component.getPackageName()) ? component : null;
+    }
+
+    private boolean isRegularDockTask(Object task) {
+        return task != null && (boolean) call(attached, task) && onDefaultDisplay(task)
+                && (boolean) call(standard, task) && (boolean) call(leafTask, task)
+                && !(boolean) read(organizerCreated, task) && (int) call(mode, task) != PINNED;
+    }
+
+    boolean canDismissDockProfile(int ownerUser, int appUser) throws ReflectiveOperationException {
+        if (ownerUser == appUser) return true;
+        Context userContext = ownerUser == Process.myUserHandle().hashCode() ? context
+                : (Context) method(Context.class, "createContextAsUser", UserHandle.class, int.class)
+                        .invoke(context, userHandle(ownerUser), 0);
+        UserManager users = userContext.getSystemService(UserManager.class);
+        return users != null && users.getUserProfiles().contains(userHandle(appUser));
+    }
+
+    boolean dockSnapshotAllowed(int taskId, int userId, String packageName, int hostId) {
+        if (taskId < 0 || windowSecure == null) return false;
+        Object task = lookup(taskId);
+        if (dockTaskInfo(task, userId, packageName, hostId) == null) return false;
+        Object activity = call(topActivity, task);
+        if (activity == null || !allowsContentSnapshot(activity)) return false;
+        Predicate<Object> protectedWindow = window -> {
+            WindowManager.LayoutParams attrs = (WindowManager.LayoutParams) read(windowAttributes, window);
+            return attrs != null && (attrs.flags & WindowManager.LayoutParams.FLAG_SECURE) != 0
+                    || (boolean) call(windowSecure, window);
+        };
+        return call(findWindow, task, protectedWindow) == null;
+    }
+
+    HardwareBuffer captureDockPreview(int taskId) throws ReflectiveOperationException {
+        // Use the platform snapshot policy; never request capture of protected/secure layers.
+        Method cache = optionalMethod(service.getClass(), "getTaskSnapshot",
+                int.class, boolean.class, boolean.class);
+        Object snapshot = cache == null ? null : cache.invoke(service, taskId, true, false);
+        if (snapshot == null) {
+            Method capture = WorkspacePlatformMethods.first(service.getClass(), new String[]{"takeTaskSnapshot"},
+                    new Class<?>[]{int.class, boolean.class}, new Class<?>[]{int.class});
+            snapshot = capture.getParameterCount() == 2
+                    ? capture.invoke(service, taskId, false) : capture.invoke(service, taskId);
+        }
+        if (snapshot == null || !(boolean) snapshot.getClass().getMethod("isRealSnapshot").invoke(snapshot)) return null;
+        return (HardwareBuffer) snapshot.getClass().getMethod("getHardwareBuffer").invoke(snapshot);
+    }
+
+    int resolveDockTask(int appUser, ComponentName app, int preferredId, int hostId) {
+        if (preferredId >= 0) {
+            return dockTaskInfo(lookup(preferredId), appUser, app.getPackageName(), hostId) != null
+                    ? preferredId : -1;
+        }
+        Object display = defaultDisplay();
+        if (display == null) return -1;
+        int[] exact = {-1};
+        List<Integer> packageMatches = new ArrayList<>();
+        call(findTask, display, (Predicate<Object>) candidate -> {
+            RunningTaskInfo info = dockTaskInfo(candidate, appUser, app.getPackageName(), hostId);
+            if (info == null) return false;
+            ComponentName launch = info.baseIntent == null ? null : info.baseIntent.getComponent();
+            if (app.equals(launch) || app.equals(info.baseActivity) || app.equals(info.topActivity)) {
+                exact[0] = info.taskId;
+                return true; // Display order: the topmost exact match wins.
+            }
+            packageMatches.add(info.taskId);
+            return false;
+        }, true);
+        return exact[0] >= 0 ? exact[0] : packageMatches.size() == 1 ? packageMatches.get(0) : -1;
+    }
+
+    private RunningTaskInfo dockTaskInfo(Object task, int appUser, String packageName, int hostId) {
+        if (!isRegularDockTask(task)) return null;
+        RunningTaskInfo info = call(taskInfo, task);
+        ComponentName launch = info.baseIntent == null ? null : info.baseIntent.getComponent();
+        ComponentName owner = launch != null ? launch : info.baseActivity;
+        // Parked surfaces can be absent from getRunningTasks, but their live task still exists.
+        if (info.taskId == hostId || info.topActivity == null || owner == null
+                || !packageName.equals(owner.getPackageName()) || (int) read(infoUser, info) != appUser) return null;
+        return info;
+    }
+
+    boolean removeDockTaskWithoutKilling(int taskId, int appUser, String packageName, int hostId,
+                                        boolean forceStop) throws ReflectiveOperationException {
+        if (dockTaskInfo(lookup(taskId), appUser, packageName, hostId) == null) return false;
+        if (forceStop) {
+            Task desktop = findHome(null, appUser, hostId);
+            if (desktop != null) {
+                RunningTaskInfo desktopInfo = call(taskInfo, desktop.container());
+                if ((desktopInfo.baseActivity != null && packageName.equals(desktopInfo.baseActivity.getPackageName()))
+                        || (desktopInfo.topActivity != null && packageName.equals(desktopInfo.topActivity.getPackageName()))) {
+                    return false;
+                }
+            }
+        }
+        Object supervisor = field(service.getClass(), "mTaskSupervisor").get(service);
+        Class<?> type = supervisor.getClass();
+        Method remove = optionalMethod(type, "removeTaskById", int.class, boolean.class, boolean.class,
+                String.class);
+        if (remove != null) return (boolean) call(remove, supervisor, taskId, false, true, "vanstep-dock");
+        remove = optionalMethod(type, "removeTaskById", int.class, boolean.class, boolean.class,
+                String.class, int.class, int.class);
+        if (remove == null) throw new NoSuchMethodException("ActivityTaskSupervisor.removeTaskById");
+        return (boolean) call(remove, supervisor, taskId, false, true, "vanstep-dock",
+                Process.SYSTEM_UID, Process.myPid());
+    }
+
+    void forceStopDockApp(String packageName, int appUser) throws ReflectiveOperationException {
+        Object manager = method(ActivityManager.class, "getService").invoke(null);
+        Class<?> iface = Class.forName("android.app.IActivityManager");
+        method(iface, "forceStopPackage", String.class, int.class).invoke(manager, packageName, appUser);
     }
 
     private RunningTaskInfo returnedTaskInfo(Task previous) {
@@ -709,6 +899,8 @@ final class WorkspacePlatformTasks {
         return state == null ? null : state.inputCrop;
     }
 
+    boolean supportsWorkspaceInputCrop() { return inputCrops != null; }
+
     void refreshWorkspaceInput() {
         if (inputCrops != null) inputCrops.refresh(defaultDisplay());
     }
@@ -743,6 +935,11 @@ final class WorkspacePlatformTasks {
 
     boolean isDefaultDisplayHomeTask(Object task) {
         return task != null && onDefaultDisplay(task) && (boolean) call(home, task);
+    }
+
+    boolean isNativeFreeformTask(Object task) {
+        return task != null && onDefaultDisplay(task)
+                && (int) call(mode, task) == WorkspacePlatformMethods.WINDOWING_MODE_FREEFORM;
     }
 
     boolean isSameHomeTask(Object focused, Object desktop) {
@@ -799,38 +996,84 @@ final class WorkspacePlatformTasks {
         return activity == null ? null : call(activityMainWindow, activity);
     }
 
+    boolean isWorkspaceHostVisible(int hostTaskId) {
+        Object window = workspaceMainWindow(hostTaskId);
+        return window != null && (boolean) call(windowVisible, window);
+    }
+
     Object touchableWindowAt(float x, float y) {
         Object display = defaultDisplay();
         return display == null || touchableWindowAt == null ? null : call(touchableWindowAt, display, x, y);
     }
 
     String systemTouchOwnerAt(float x, float y) {
-        if (isSystemUiOverlayTouch(x, y)) return "system_ui";
+        if (!(x >= 0f && x < Integer.MAX_VALUE && y >= 0f && y < Integer.MAX_VALUE)) return null;
+        Object display = defaultDisplay();
+        if (display == null) return null;
+        Object hit = touchableWindowAt == null ? null : call(touchableWindowAt, display, x, y);
+        if (miuiSidebarContains(hit, (int) x, (int) y)
+                || call(findWindow, display, (Predicate<Object>) window -> miuiSidebarContains(window, (int) x, (int) y))
+                != null) return "miui_sidebar";
+        if (isSystemUiOverlayTouch(display, hit, (int) x, (int) y)) return "system_ui";
+        if (isNativeFreeformTask(windowActivityTask(hit))) return "native_freeform";
         if (isInputMethodTouch(x, y)) return "ime";
         return isSharePanelFocused() ? "share_sheet" : null;
     }
 
-    private boolean isSystemUiOverlayTouch(float x, float y) {
-        if (!(x >= 0f && x < Integer.MAX_VALUE && y >= 0f && y < Integer.MAX_VALUE)) return false;
-        Object display = defaultDisplay();
-        if (display == null) return false;
+    private boolean miuiSidebarContains(Object window, int x, int y) {
+        if (window == null) return false;
+        WindowManager.LayoutParams attrs = (WindowManager.LayoutParams) read(windowAttributes, window);
+        if (attrs == null || attrs.type != TYPE_DISPLAY_OVERLAY
+                || !MIUI_SECURITY_CENTER.equals(attrs.packageName)
+                || !("FloatAssistantView".contentEquals(attrs.getTitle())
+                        || "DockAssistantView".contentEquals(attrs.getTitle()))
+                || (attrs.flags & WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) != 0
+                || !(boolean) call(windowVisible, window)) return false;
+        // On HyperOS the handle has PENETRATE_WINDOW, so the generic touch hit may
+        // report the pane underneath it. The decorative FloatingWindow is not touchable.
+        if (windowVisibleBounds != null) call(windowVisibleBounds, window, visibleWindowBounds);
+        else visibleWindowBounds.set((Rect) call(windowFrame, window));
+        return visibleWindowBounds.contains(x, y)
+                && (windowTouchableRegion == null || windowRegionContains(window, x, y));
+    }
+
+    private boolean isSystemUiOverlayTouch(Object display, Object hit, int x, int y) {
         // Focus can move to a shade while mFocusedApp still names the workspace's app.
-        if (systemUiOverlayContains(read(focusedWindow, display), (int) x, (int) y)) return true;
-        if (touchableWindowAt != null) {
-            return systemUiOverlayAttributes(call(touchableWindowAt, display, x, y)) != null;
+        if (systemUiOverlayContains(read(focusedWindow, display), x, y)
+                || systemUiOverlayAttributes(hit) != null) return true;
+        // A heads-up window can own touch without being focused, even when the window
+        // hit-test sees a workspace task whose layer or transform was changed.
+        if (notificationShade != null) {
+            Object policy = call(displayPolicy, display);
+            Object shade = policy == null ? null : call(notificationShade, policy);
+            if (notificationShadeContains(shade, x, y)) return true;
         }
-        return call(findWindow, display, (Predicate<Object>) window ->
-                systemUiOverlayContains(window, (int) x, (int) y)) != null;
+        if (touchableWindowAt == null) {
+            return call(findWindow, display, (Predicate<Object>) window -> systemUiOverlayContains(window, x, y))
+                    != null;
+        }
+        return notificationShade == null && call(findWindow, display, (Predicate<Object>) window -> {
+            WindowManager.LayoutParams attrs = systemUiOverlayAttributes(window);
+            return attrs != null && "NotificationShade".contentEquals(attrs.getTitle())
+                    && notificationShadeContains(window, x, y);
+        }) != null;
+    }
+
+    private boolean notificationShadeContains(Object window, int x, int y) {
+        return systemUiOverlayAttributes(window) != null && (boolean) call(windowVisible, window)
+                && windowRegionContains(window, x, y);
     }
 
     private WindowManager.LayoutParams systemUiOverlayAttributes(Object window) {
         if (window == null) return null;
         WindowManager.LayoutParams attrs = (WindowManager.LayoutParams) read(windowAttributes, window);
         // The collapsed status bar is also the starting area for the entry corner gesture.
-        if (attrs == null || !SYSTEM_UI.equals(attrs.packageName)
-                || attrs.type == TYPE_STATUS_BAR || attrs.type == TYPE_STATUS_BAR_ADDITIONAL
+        if (attrs == null || attrs.type == TYPE_STATUS_BAR || attrs.type == TYPE_STATUS_BAR_ADDITIONAL
                 || (attrs.flags & WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) != 0) return null;
-        return attrs;
+        if (SYSTEM_UI.equals(attrs.packageName)) return attrs;
+        return MIUI_SECURITY_CENTER.equals(attrs.packageName)
+                && ("DockAssistantView".contentEquals(attrs.getTitle())
+                    || "com.miui.securitycenter/.FloatingWindow".contentEquals(attrs.getTitle())) ? attrs : null;
     }
 
     private boolean systemUiOverlayContains(Object window, int x, int y) {
@@ -1048,12 +1291,22 @@ final class WorkspacePlatformTasks {
         Rect canvas = sourceBounds(task);
         Rect source = contentBounds(task, canvas);
         if (source.isEmpty() || frame.isEmpty()) return null;
-        WorkspaceTaskFrame.Fit fit = fitFrame(source, frame);
-        RectF visible = new RectF(fit.x(), fit.y(), fit.x() + source.width() * fit.scale(),
-                fit.y() + source.height() * fit.scale());
+        WorkspacePinnedRotation corrected = appliedPinnedRotation(task, source, frame);
+        WorkspaceTaskFrame.Fit fit = corrected == null ? fitFrame(source, frame) : corrected.fit();
+        int projectedWidth = corrected == null ? source.width() : corrected.width();
+        int projectedHeight = corrected == null ? source.height() : corrected.height();
+        RectF visible = new RectF(fit.x(), fit.y(), fit.x() + projectedWidth * fit.scale(),
+                fit.y() + projectedHeight * fit.scale());
         if (!visible.contains(x, y)) return null;
         RectF screen = new RectF(0, 0, canvas.width() * fit.scale(), canvas.height() * fit.scale());
-        screen.offset(fit.x() - source.left * fit.scale(), fit.y() - source.top * fit.scale());
+        if (corrected == null) {
+            screen.offset(fit.x() - source.left * fit.scale(), fit.y() - source.top * fit.scale());
+        } else {
+            float x0 = corrected.x(0, 0), y0 = corrected.y(0, 0);
+            float x1 = corrected.x(canvas.width(), canvas.height());
+            float y1 = corrected.y(canvas.width(), canvas.height());
+            screen.set(Math.min(x0, x1), Math.min(y0, y1), Math.max(x0, x1), Math.max(y0, y1));
+        }
         Rect clip = new Rect();
         visible.roundOut(clip);
         Object container = task.container();
@@ -1064,7 +1317,7 @@ final class WorkspacePlatformTasks {
         RotatedActivity rotated = rotatedActivities.get(container);
         if (rotated != null && rotated.activity == activity) {
             logical.set((Rect) call(bounds, activity));
-            rotation = ((rotated.rotation - rotated.baseRotation) & 3) * 90;
+            if (corrected == null) rotation = ((rotated.rotation - rotated.baseRotation) & 3) * 90;
         }
         return contentTarget(container, activity, logical, screen, clip, rotation, user, true);
     }
@@ -1160,10 +1413,31 @@ final class WorkspacePlatformTasks {
         if (!isValid(anchor)) return;
         promotedTools = stageWorkspaceWindow(workspaceWindow(task, WorkspaceWindowProtocol.TOOLS_WINDOW_TITLE),
                 anchor, layer, promotedTools);
+        Object preview = workspaceWindow(task, WorkspaceWindowProtocol.DOCK_PREVIEW_WINDOW_TITLE);
+        if (preview != null) {
+            WindowManager.LayoutParams attrs = (WindowManager.LayoutParams) read(windowAttributes, preview);
+            if (attrs.type != WindowManager.LayoutParams.TYPE_APPLICATION_PANEL
+                    || (attrs.flags & WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) == 0) preview = null;
+        }
+        promotedDockPreview = stageWorkspaceWindow(preview, anchor, layer, promotedDockPreview);
+        Object dock = workspaceWindow(task, WorkspaceWindowProtocol.DOCK_WINDOW_TITLE);
+        if (dock != null) {
+            WindowManager.LayoutParams attrs = (WindowManager.LayoutParams) read(windowAttributes, dock);
+            if (attrs.type != WindowManager.LayoutParams.TYPE_APPLICATION_PANEL) dock = null;
+        }
+        ToolsLayer previousDock = promotedDock;
+        promotedDock = stageWorkspaceWindow(dock, anchor, layer, promotedDock);
+        if (previousDock == null && promotedDock != null) {
+            Rect frame = call(windowFrame, dock);
+            WorkspaceDiagnostics.info("dock_input", "stage=promoted host=" + hostTaskId
+                    + " frame=" + frame.toShortString());
+        }
         promotedDropTarget = stageWorkspaceWindow(workspaceWindow(task, WorkspaceWindowProtocol.DROP_WINDOW_TITLE),
                 anchor, layer + 1, promotedDropTarget);
         promotedTextPanel = stageWorkspaceWindow(workspaceTextPanelWindow(task),
                 anchor, layer + 2, promotedTextPanel);
+        promotedMoveWindow = stageWorkspaceWindow(workspaceWindow(task, WorkspaceWindowProtocol.MOVE_WINDOW_TITLE),
+                anchor, layer + 3, promotedMoveWindow);
     }
 
     private ToolsLayer stageWorkspaceWindow(Object window, SurfaceControl anchor, int layer, ToolsLayer previous) {
@@ -1182,11 +1456,17 @@ final class WorkspacePlatformTasks {
 
     void clearWorkspaceWindowLayers() {
         restoreWorkspaceWindow(promotedTools);
+        restoreWorkspaceWindow(promotedDock);
+        restoreWorkspaceWindow(promotedDockPreview);
         restoreWorkspaceWindow(promotedDropTarget);
         restoreWorkspaceWindow(promotedTextPanel);
+        restoreWorkspaceWindow(promotedMoveWindow);
         promotedTools = null;
+        promotedDock = null;
+        promotedDockPreview = null;
         promotedDropTarget = null;
         promotedTextPanel = null;
+        promotedMoveWindow = null;
     }
 
     private void restoreWorkspaceWindow(ToolsLayer previous) {
@@ -1202,11 +1482,25 @@ final class WorkspacePlatformTasks {
     boolean workspaceOverlayCovers(int hostTaskId, float x, float y) {
         Object host = lookup(hostTaskId);
         if (host == null) return false;
-        if (workspaceTextPanelWindow(host) != null) return true;
+        if (workspaceTextPanelWindow(host) != null || moveWindowCovers(hostTaskId, x, y)) return true;
+        Object dock = workspaceWindow(host, WorkspaceWindowProtocol.DOCK_WINDOW_TITLE);
+        if (dock != null && ((Rect) call(windowFrame, dock)).contains((int) x, (int) y)) return true;
         Object window = workspaceWindow(host, WorkspaceWindowProtocol.TOOLS_WINDOW_TITLE);
         if (window == null) return false;
         Rect frame = call(windowFrame, window);
         return frame.contains((int) x, (int) y);
+    }
+
+    boolean moveWindowCovers(int hostTaskId, float x, float y) {
+        Object window = workspaceMoveWindow(hostTaskId);
+        return window != null && ((Rect) call(windowFrame, window)).contains((int) x, (int) y);
+    }
+
+    boolean isWorkspaceMoveWindowOpen(int hostTaskId) { return workspaceMoveWindow(hostTaskId) != null; }
+
+    private Object workspaceMoveWindow(int hostTaskId) {
+        Object host = lookup(hostTaskId);
+        return host == null ? null : workspaceWindow(host, WorkspaceWindowProtocol.MOVE_WINDOW_TITLE);
     }
 
     boolean placeBehindFocus(Task task, int hostTaskId) {
@@ -1372,19 +1666,14 @@ final class WorkspacePlatformTasks {
         Rect available = original.isEmpty() ? call(bounds, taskParent) : task.canvas();
         if (available.isEmpty()) return;
         try {
-            boolean changesOrientation = (available.width() > available.height()) != (frame.width() > frame.height());
-            boolean fitsOriginal = WorkspaceTaskFrame.fillsWithinPixel(available.width(), available.height(),
-                    frame.width(), frame.height());
-            if (changesOrientation || fitsOriginal) {
-                // Keep the original task orientation even when the slot has a different aspect.
-                // Composition and input already share the surface's uniform scale.
+            WorkspaceTaskFrame.Canvas fitted = WorkspaceTaskFrame.adaptiveCanvas(available.width(),
+                    available.height(), frame.width(), frame.height(), ActivityInfo.SCREEN_ORIENTATION_LOCKED);
+            if (fitted.width() == available.width() && fitted.height() == available.height()) {
                 restoreCanvas(task);
                 return;
             }
             if (WorkspaceTaskFrame.fillsWithinPixel(current.width(), current.height(),
                     frame.width(), frame.height())) return;
-            WorkspaceTaskFrame.Canvas fitted = WorkspaceTaskFrame.matchingCanvas(available.width(),
-                    available.height(), frame.width(), frame.height());
             Rect requested = new Rect(available.left, available.top,
                     available.left + fitted.width(), available.top + fitted.height());
             if (taskViewport.apply(task.container(), original, requested)) {
@@ -1456,6 +1745,8 @@ final class WorkspacePlatformTasks {
     boolean frameContains(Task task, Rect frame, float x, float y) {
         Rect source = contentBounds(task, sourceBounds(task));
         if (source.isEmpty()) return false;
+        WorkspacePinnedRotation rotation = appliedPinnedRotation(task, source, frame);
+        if (rotation != null) return rotation.contains(x, y);
         WorkspaceTaskFrame.Fit fit = fitFrame(source, frame);
         return x >= fit.x() && y >= fit.y() && x < fit.x() + source.width() * fit.scale()
                 && y < fit.y() + source.height() * fit.scale();
@@ -1481,13 +1772,40 @@ final class WorkspacePlatformTasks {
         return taskSurfaceVisible == null || (boolean) call(taskSurfaceVisible, container);
     }
 
+    WorkspaceLaunchReveal.Readiness launchWindowReadiness(Task task) {
+        if (findMainWindowWithoutStarting == null || isWindowDrawn == null) {
+            return WorkspaceLaunchReveal.Readiness.UNSUPPORTED;
+        }
+        try {
+            Object activity = call(topActivity, task.container());
+            Object window = activity == null ? null : call(findMainWindowWithoutStarting, activity, false);
+            return window != null && Boolean.TRUE.equals(call(isWindowDrawn, window))
+                    ? WorkspaceLaunchReveal.Readiness.DRAWN : WorkspaceLaunchReveal.Readiness.WAITING;
+        } catch (RuntimeException | LinkageError failure) {
+            return WorkspaceLaunchReveal.Readiness.UNSUPPORTED;
+        }
+    }
+
     /** An empty Rect withholds the slot. Null releases the workspace transform and visibility. */
     void applyFrame(SurfaceControl.Transaction transaction, Task task, Rect screenFrame, int layer) {
-        applyFrame(transaction, task, screenFrame, layer, false);
+        applyFrame(transaction, task, screenFrame, layer, false, false);
     }
 
     void applyFrame(SurfaceControl.Transaction transaction, Task task, Rect screenFrame, int layer,
-                    boolean fullscreenExit) {
+                    boolean fullscreenExit, boolean pinned) {
+        applyFrame(transaction, task, screenFrame, layer, fullscreenExit, pinned, false, false, false);
+    }
+
+    void applyFrame(SurfaceControl.Transaction transaction, Task task, Rect screenFrame, int layer,
+                    boolean fullscreenExit, boolean pinned, boolean waitingForLaunchFrame,
+                    boolean dockPresentation) {
+        applyFrame(transaction, task, screenFrame, layer, fullscreenExit, pinned, waitingForLaunchFrame,
+                true, dockPresentation);
+    }
+
+    private void applyFrame(SurfaceControl.Transaction transaction, Task task, Rect screenFrame, int layer,
+                            boolean fullscreenExit, boolean pinned, boolean waitingForLaunchFrame,
+                            boolean workspaceSlot, boolean dockPresentation) {
         Object container = task.surfaceContainer();
         if (screenFrame != null && !onDefaultDisplay(container)) screenFrame = null;
         SurfaceControl target = call(surface, container);
@@ -1503,21 +1821,34 @@ final class WorkspacePlatformTasks {
             state = new FrameState(target);
             frames.put(container, state);
         }
-        if (screenFrame != null && screenFrame.isEmpty()) {
+        boolean emptyFrame = screenFrame != null && screenFrame.isEmpty();
+        boolean withhold = screenFrame != null && (emptyFrame || waitingForLaunchFrame);
+        if (withhold) {
+            // Keep WM's logical visibility intact so the app can draw. Still set the slot
+            // geometry below for a real frame, with composition/input held until reveal.
             if (state.inputCrop != null && !state.inputFrame.isEmpty()) {
                 state.inputFrame.setEmpty();
                 WorkspaceSurfaceTransaction.crop(transaction, state.inputCrop, state.inputFrame);
             }
             transaction.setVisibility(target, false);
             state.withheld = true;
-            return;
-        }
-        if (state != null && state.withheld) {
+            if (emptyFrame) return;
+        } else if (state != null && state.withheld) {
             if (nativeTaskSurfaceVisible(container)) transaction.setVisibility(target, true);
             state.withheld = false;
         }
 
-        SurfaceControl leash = animationLeash(container);
+        boolean leashed = isValid(animationLeash(container));
+        if (workspaceSlot && leashed && screenFrame != null && !fullscreenExit && !withhold
+                && state.transformed && state.lastPresentedScale > 0f && !state.lastPresentedSource.isEmpty()) {
+            // Shell owns the leash and its movement. The child still contains a fullscreen buffer;
+            // resetting that child's matrix to identity would expose the whole buffer for a frame.
+            logRenderRoute(task, state, "hold_leash", pinned, screenFrame,
+                    state.lastPresentedSource, state.lastPresentedScale);
+            preserveWorkspaceLeashFrame(transaction, task, state);
+            return;
+        }
+        if (state != null) state.holdingWorkspaceLeashFrame = false;
         Rect canvas = screenFrame == null ? null : sourceBounds(task);
         if (canvas != null && canvas.isEmpty()) return;
         Rect source = canvas == null ? null : contentBounds(task, canvas);
@@ -1530,12 +1861,57 @@ final class WorkspacePlatformTasks {
                 source = new Rect(0, 0, canvas.right, visibleHeight);
             }
         }
-        WorkspaceTaskFrame.Fit fit = source == null ? null : fitFrame(source, screenFrame);
-        if (fit != null) applyInputCrop(transaction, task, state, source, fit);
+        // The top strip is a preview inside the host's orientation. The main/side
+        // panes keep the app token's native rotation so the landscape page can use
+        // the long axis of its pane instead of shrinking into an upright thumbnail.
+        int tokenTurn = workspaceSlot && !fullscreenExit && !leashed && source != null
+                ? workspaceTokenTurn(task, canvas, source, state, pinned) : 0;
+        WorkspacePinnedRotation corrected = tokenTurn == 0 ? null : fitPinned(tokenTurn, source, screenFrame);
+        WorkspaceTaskFrame.Fit fit = source == null ? null
+                : corrected == null ? fitFrame(source, screenFrame) : corrected.fit();
+        if (fit != null) {
+            if (pinned && !leashed && !withhold) {
+                Object activity = call(topActivity, task.container());
+                // Do not resize the top page for transient geometry on an activity animation leash.
+                if (activity != null && !isValid(animationLeash(activity))) {
+                    int width = corrected == null ? source.width() : corrected.width();
+                    int height = corrected == null ? source.height() : corrected.height();
+                    state.pinnedContentAspectRatio = width > 0 && height > 0 ? (float) width / height : 0f;
+                }
+            }
+            if (!withhold) applyInputCrop(transaction, task, state, fit,
+                    corrected == null ? source.width() : corrected.width(),
+                    corrected == null ? source.height() : corrected.height());
+            if (workspaceSlot) logRenderRoute(task, state, withhold ? "await_draw" : fullscreenExit
+                    ? "exit" : leashed ? "native_leash" : corrected != null ? "counter_rotate" : "native_fit",
+                    pinned, screenFrame, source, fit.scale());
+            // A native app may have children outside its buffer, including the vendor's
+            // task navigation/caption layer. A canvas-sized crop is not redundant in Dock
+            // mode: it keeps those children out of the host-owned footer below the slot.
+            boolean dockClip = dockPresentation && !fullscreenExit && !leashed;
+            if (dockClip != state.dockViewportClipped) {
+                state.dockViewportClipped = dockClip;
+                WorkspaceDiagnostics.info("dock_composition", "task=" + task.id()
+                        + " clip=" + dockClip + " source=" + source.toShortString()
+                        + " frame=" + screenFrame.toShortString());
+            }
+            if (dockClip || pinned || tokenTurn != 0 || (!leashed && !source.equals(canvas))) {
+                // Clip all task descendants to the same viewport used for composition and input.
+                // A native animation can own the parent leash while this local crop stays in place.
+                WorkspaceSurfaceTransaction.crop(transaction, target, source);
+                if (!state.cropped && !source.equals(canvas)) {
+                    Log.d(WorkspaceSystemTaskEngine.TAG, "Fitted task #" + task.id()
+                            + " from content=" + source + " in canvas=" + canvas + ", slot=" + screenFrame);
+                }
+                state.cropped = true;
+            } else {
+                restoreContentCrop(transaction, container, state);
+            }
+        }
         if (screenFrame == null) {
             if (state != null && state.transformed) {
-                WorkspaceSurfaceTransaction.scale(transaction, target, 1f);
-                if (leash == null || !leash.isValid()) {
+                applyTaskScale(transaction, target, state, 1f);
+                if (!leashed) {
                     call(relativePosition, container, position);
                     transaction.setPosition(target, position.x, position.y);
                 }
@@ -1546,35 +1922,44 @@ final class WorkspacePlatformTasks {
                 clearInputCrop(transaction, container, state);
             }
             frames.remove(container);
-        } else if (leash != null && leash.isValid()) {
-            restoreContentCrop(transaction, container, state);
+        } else if (leashed) {
             // WM set the leash-local position and schedules traversal when the leash is removed.
             if (state.layered) {
                 taskLayers.restore(transaction, container, target);
                 state.layered = false;
             }
             if (state.transformed) {
-                WorkspaceSurfaceTransaction.scale(transaction, target, 1f);
+                applyTaskScale(transaction, target, state, 1f);
                 state.transformed = false;
             }
         } else {
             Rect parentBounds = call(bounds, nativeParent);
             // The task is the parent of its app windows. SurfaceFlinger uses the parent
             // transform for both composition and conversion of display input to window input.
-            WorkspaceSurfaceTransaction.scale(transaction, target, fit.scale());
-            transaction.setPosition(target, fit.x() - parentBounds.left - source.left * fit.scale(),
-                    fit.y() - parentBounds.top - source.top * fit.scale());
-            if (!source.equals(canvas)) {
-                WorkspaceSurfaceTransaction.crop(transaction, target, source);
-                if (!state.cropped) {
-                    Log.d(WorkspaceSystemTaskEngine.TAG, "Fitted task #" + task.id()
-                            + " from content=" + source + " in canvas=" + canvas + ", slot=" + screenFrame);
-                    state.cropped = true;
+            if (corrected != null) {
+                WorkspaceSurfaceTransaction.matrix(transaction, target, corrected.xx(), corrected.xy(),
+                        corrected.yx(), corrected.yy());
+                transaction.setPosition(target, corrected.tx() - parentBounds.left,
+                        corrected.ty() - parentBounds.top);
+                if (state.workspaceTokenTurn != tokenTurn) {
+                    Log.i(WorkspaceSystemTaskEngine.TAG, "Corrected workspace rotation: task=" + task.id()
+                            + " pinned=" + pinned + " tokenTurn=" + tokenTurn
+                            + " source=" + source.toShortString() + " slot=" + screenFrame.toShortString());
                 }
+                state.workspaceTokenTurn = tokenTurn;
             } else {
-                restoreContentCrop(transaction, container, state);
+                applyTaskScale(transaction, target, state, fit.scale());
+                transaction.setPosition(target, fit.x() - parentBounds.left - source.left * fit.scale(),
+                        fit.y() - parentBounds.top - source.top * fit.scale());
             }
             state.transformed = true;
+            if (!withhold) {
+                state.lastPresentedScale = fit.scale();
+                state.lastPresentedSource.set(source);
+            } else {
+                state.lastPresentedScale = 0f;
+                state.lastPresentedSource.setEmpty();
+            }
             Object layerAnchor = task.presentation.layerAnchor;
             SurfaceControl anchor = workspaceStackAnchor(layerAnchor);
             if (anchor != null && anchor.isValid()) {
@@ -1586,6 +1971,105 @@ final class WorkspacePlatformTasks {
             }
         }
         if (fit != null) stageTaskRotation(transaction, task);
+    }
+
+    private void preserveWorkspaceLeashFrame(SurfaceControl.Transaction transaction, Task task, FrameState state) {
+        float scale = state.lastPresentedScale;
+        if (state.workspaceTokenTurn == Surface.ROTATION_90) {
+            WorkspaceSurfaceTransaction.matrix(transaction, state.surface, 0f, -scale, scale, 0f);
+        } else if (state.workspaceTokenTurn == Surface.ROTATION_270) {
+            WorkspaceSurfaceTransaction.matrix(transaction, state.surface, 0f, scale, -scale, 0f);
+        } else {
+            WorkspaceSurfaceTransaction.scale(transaction, state.surface, scale);
+        }
+        WorkspaceSurfaceTransaction.crop(transaction, state.surface, state.lastPresentedSource);
+        state.cropped = true;
+        if (state.layered) {
+            taskLayers.restore(transaction, task.surfaceContainer(), state.surface);
+            state.layered = false;
+        }
+        if (!state.holdingWorkspaceLeashFrame) {
+            state.holdingWorkspaceLeashFrame = true;
+            Log.i(WorkspaceSystemTaskEngine.TAG, "Retaining framed task during workspace leash #" + task.id());
+        }
+    }
+
+    boolean isHoldingWorkspaceLeashFrame(Task task) {
+        FrameState state = frames.get(task.surfaceContainer());
+        return state != null && state.holdingWorkspaceLeashFrame
+                && isValid(animationLeash(task.surfaceContainer()));
+    }
+
+    private static void applyTaskScale(SurfaceControl.Transaction transaction, SurfaceControl target,
+                                       FrameState state, float scale) {
+        if (state.workspaceTokenTurn != 0) {
+            WorkspaceSurfaceTransaction.matrix(transaction, target, scale, 0f, 0f, scale);
+            state.workspaceTokenTurn = 0;
+        } else {
+            WorkspaceSurfaceTransaction.scale(transaction, target, scale);
+        }
+    }
+
+    private static WorkspacePinnedRotation fitPinned(int tokenTurn, Rect source, Rect frame) {
+        return WorkspacePinnedRotation.fit(tokenTurn, source.left, source.top, source.right, source.bottom,
+                frame.left, frame.top, frame.width(), frame.height());
+    }
+
+    float pinnedContentAspectRatio(Task task) {
+        FrameState state = frames.get(task.surfaceContainer());
+        return state == null ? 0f : state.pinnedContentAspectRatio;
+    }
+
+    private WorkspacePinnedRotation appliedPinnedRotation(Task task, Rect source, Rect frame) {
+        FrameState state = frames.get(task.surfaceContainer());
+        return state == null || state.workspaceTokenTurn == 0 || frame.isEmpty() ? null
+                : fitPinned(state.workspaceTokenTurn, source, frame);
+    }
+
+    private int workspaceTokenTurn(Task task, Rect canvas, Rect source, FrameState state, boolean pinned) {
+        RotatedActivity owned = rotatedActivities.get(task.container());
+        if (owned == null || call(topActivity, task.container()) != owned.activity
+                || read(taskRotation.transformState, owned.activity) != owned.transform) {
+            return 0;
+        }
+        Rect activityBounds = call(bounds, owned.activity);
+        int direction = (owned.baseRotation - owned.rotation) & 3;
+        int relative = taskRotation.relativeRotation == null ? -1
+                : (int) call(taskRotation.relativeRotation, owned.activity);
+        String skipped = null;
+        if (!pinned) skipped = "native-pane-orientation";
+        else if (isValid(animationLeash(owned.activity))) skipped = "activity-animation";
+        else if (direction != Surface.ROTATION_90 && direction != Surface.ROTATION_270) skipped = "not-quarter-turn";
+        else if (canvas.width() >= canvas.height() || activityBounds.width() <= activityBounds.height()) {
+            skipped = "canvas-or-activity-not-sideways";
+        } else if ((relative == Surface.ROTATION_90 || relative == Surface.ROTATION_270)
+                && relative != direction) {
+            skipped = "framework-rotation-conflict";
+        }
+        // Rotation belongs to the already-validated fixed-rotation token. Relative position can
+        // report zero when an OEM puts the rotation on a token leash instead of the activity's
+        // direct parent. Shell's choice of where to stage that transform does not invalidate it.
+        String diagnostic = (skipped == null ? "correct" : skipped) + " pinned=" + pinned
+                + " base=" + owned.baseRotation + " target=" + owned.rotation + " relative=" + relative
+                + " canvas=" + canvas.toShortString() + " activity=" + activityBounds.toShortString()
+                + " source=" + source.toShortString();
+        if (!diagnostic.equals(state.rotationDiagnostic)) {
+            state.rotationDiagnostic = diagnostic;
+            WorkspaceDiagnostics.info("window_rotation", "task=" + task.id()
+                    + " decision=" + diagnostic);
+        }
+        return skipped == null ? direction : 0;
+    }
+
+    private void logRenderRoute(Task task, FrameState state, String route, boolean pinned,
+                                Rect frame, Rect source, float scale) {
+        String key = route + "/" + pinned + "/" + (state.inputCrop != null);
+        if (key.equals(state.renderRoute)) return;
+        state.renderRoute = key;
+        WorkspaceDiagnostics.info("window_render", "task=" + task.id() + " route=" + route
+                + " role=" + (pinned ? "pin" : "pane") + " frame=" + frame.toShortString()
+                + " source=" + source.toShortString() + " scale=" + scale
+                + " inputCrop=" + (state.inputCrop != null));
     }
 
     private SurfaceControl animationLeash(Object container) {
@@ -1673,7 +2157,7 @@ final class WorkspacePlatformTasks {
     }
 
     private void applyInputCrop(SurfaceControl.Transaction transaction, Task task, FrameState state,
-                                Rect source, WorkspaceTaskFrame.Fit fit) {
+                                WorkspaceTaskFrame.Fit fit, int width, int height) {
         if (inputCrops == null) return;
         Object anchor = task.presentation.layerAnchor;
         SurfaceControl parentSurface = call(surface, anchor);
@@ -1681,8 +2165,8 @@ final class WorkspacePlatformTasks {
         Rect anchorBounds = call(bounds, anchor);
         int left = Math.round(fit.x()) - anchorBounds.left;
         int top = Math.round(fit.y()) - anchorBounds.top;
-        Rect frame = new Rect(left, top, Math.round(fit.x() + source.width() * fit.scale()) - anchorBounds.left,
-                Math.round(fit.y() + source.height() * fit.scale()) - anchorBounds.top);
+        Rect frame = new Rect(left, top, Math.round(fit.x() + width * fit.scale()) - anchorBounds.left,
+                Math.round(fit.y() + height * fit.scale()) - anchorBounds.top);
         if (state.inputCrop != null && state.inputFrame.equals(frame)) return;
         if (state.inputCrop == null) {
             // A bufferless child of Van's unscaled task supplies screen-space input bounds.
@@ -1716,8 +2200,15 @@ final class WorkspacePlatformTasks {
         restoreCanvas(task);
         Object container = task.surfaceContainer();
         FrameState state = frames.remove(container);
-        if (state == null || (!state.cropped && state.inputCrop == null)) return;
+        if (state == null || (!state.cropped && state.inputCrop == null && state.workspaceTokenTurn == 0)) return;
         try (SurfaceControl.Transaction transaction = new SurfaceControl.Transaction()) {
+            if (state.workspaceTokenTurn != 0 && isValid(state.surface) && state.surface == call(surface, container)) {
+                applyTaskScale(transaction, state.surface, state, 1f);
+                if (call(parent, container) != null && !isValid(animationLeash(container))) {
+                    call(relativePosition, container, position);
+                    transaction.setPosition(state.surface, position.x, position.y);
+                }
+            }
             restoreContentCrop(transaction, container, state);
             clearInputCrop(transaction, container, state);
             transaction.apply();
@@ -1858,6 +2349,10 @@ final class WorkspacePlatformTasks {
 
     private void restorePresentation(Task task) {
         Object container = task.surfaceContainer();
+        if (isNativeFreeformTask(task.container())) {
+            releaseNativeFreeform(task, syncTransaction(container));
+            return;
+        }
         boolean hadWorkspaceFrame = frames.containsKey(container);
         try {
             try {
@@ -1879,6 +2374,18 @@ final class WorkspacePlatformTasks {
                 scheduleAnimation(task);
             }
         }
+    }
+
+    void releaseNativeFreeform(Task task, SurfaceControl.Transaction transaction) {
+        Object container = task.surfaceContainer();
+        if (!frames.containsKey(container)) return;
+        // Restore Van's own overrides in WM's transaction. Keep the OEM's task bounds,
+        // ordering and animation leash in its control as soon as the mode changes.
+        clearTaskRotation(task);
+        restoreCanvas(task);
+        setTaskTranslucent(container, task.presentation.wasForceTranslucent);
+        applyFrame(transaction, task, null, 0);
+        Log.i(WorkspaceSystemTaskEngine.TAG, "Released workspace task #" + task.id() + " to native freeform");
     }
 
     private record TaskSurfaceSize(Method update, Field lastSize) {
@@ -2067,7 +2574,8 @@ final class WorkspacePlatformTasks {
             else call(reportOrientation, activity, activity);
         }
 
-        static TaskRotation resolve(ClassLoader loader, Class<?> display, Class<?> containers, Class<?> activities) {
+        static TaskRotation resolve(ClassLoader loader, Class<?> display, Class<?> containers, Class<?> activities,
+                                    Method orientation) {
             try {
                 Class<?> token = activities.getSuperclass();
                 Class<?> rotation = Class.forName("com.android.server.wm.DisplayRotation", false, loader);
@@ -2095,8 +2603,6 @@ final class WorkspacePlatformTasks {
                             SurfaceControl.Transaction.class);
                     updateLegacySurfacePosition.setAccessible(true);
                 }
-                Method orientation = WorkspacePlatformMethods.first(activities,
-                        new String[]{"getOverrideOrientation", "getRequestedOrientation"}, new Class<?>[]{});
                 Method ensure = WorkspacePlatformMethods.first(activities, new String[]{"ensureActivityConfiguration"},
                         new Class<?>[]{}, new Class<?>[]{int.class, boolean.class});
                 Method reportOrientation = optionalMethod(activities, "reportDescendantOrientationChangeIfNeeded");

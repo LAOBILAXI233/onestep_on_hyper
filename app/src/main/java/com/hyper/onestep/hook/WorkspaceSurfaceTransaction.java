@@ -20,6 +20,17 @@ final class WorkspaceSurfaceTransaction {
         else invoke(Legacy.MATRIX, transaction, target, scale, 0f, 0f, scale);
     }
 
+    static void matrix(SurfaceControl.Transaction transaction, SurfaceControl target,
+                       float xx, float xy, float yx, float yy) {
+        // SurfaceControl.setMatrix takes column-major components.
+        invoke(MatrixMethod.SET, transaction, target, xx, yx, xy, yy);
+    }
+
+    private static final class MatrixMethod {
+        private static final Method SET = Legacy.surfaceMethod("setMatrix", SurfaceControl.class,
+                float.class, float.class, float.class, float.class);
+    }
+
     private static void invoke(Method method, SurfaceControl.Transaction transaction, Object... args) {
         try {
             method.invoke(transaction, args);

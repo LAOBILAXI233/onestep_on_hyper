@@ -511,6 +511,11 @@ final class WorkspaceHomeGestureHook {
                 .setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
                     LocalOverview request = handoff.current;
                     if (request == null || !request.presenting) return chain.proceed();
+                    if (WorkspacePlatformMethods.hasNativeLaunchPlacement((ActivityOptions) chain.getArg(1))) {
+                        Object result = chain.proceed();
+                        if (Boolean.TRUE.equals(result)) main.post(() -> handoff.close(request, true, true));
+                        return result;
+                    }
                     Bundle extras = request.extras();
                     extras.putInt(WorkspaceWindowProtocol.SELECTED_TASK_ID, (int) chain.getArg(0));
                     if (!forwardNavigation(request.source, WorkspaceWindowProtocol.SELECT_RECENTS_TASK, extras)) {

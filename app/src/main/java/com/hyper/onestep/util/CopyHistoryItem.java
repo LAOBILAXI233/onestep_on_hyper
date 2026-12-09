@@ -7,31 +7,37 @@ import java.util.Objects;
 public class CopyHistoryItem {
     public final String mContent;
     public final long mTimeStamp;
-    public final Uri imageUri;
-    public final String imageMimeType;
+    public final Uri uri;
+    public final String mimeType;
+    public final String fileName;
 
     public CopyHistoryItem(String content, long timeStamp) {
-        this(content, null, null, timeStamp);
+        this(content, null, null, null, timeStamp);
     }
 
     public CopyHistoryItem(Uri uri, String mimeType, long timeStamp) {
-        this(null, uri, mimeType, timeStamp);
+        this(uri, mimeType, null, timeStamp);
     }
 
-    private CopyHistoryItem(String content, Uri uri, String mimeType, long timeStamp) {
+    public CopyHistoryItem(Uri uri, String mimeType, String fileName, long timeStamp) {
+        this(null, uri, mimeType, fileName, timeStamp);
+    }
+
+    private CopyHistoryItem(String content, Uri uri, String mimeType, String fileName, long timeStamp) {
         mContent = content;
-        imageUri = uri;
-        imageMimeType = mimeType;
+        this.uri = uri;
+        this.mimeType = mimeType;
+        this.fileName = fileName;
         mTimeStamp = timeStamp;
     }
 
     public boolean isImage() {
-        return imageUri != null;
+        return uri != null && mimeType.startsWith("image/");
     }
 
     boolean sameContent(CopyHistoryItem other) {
         return other != null && Objects.equals(mContent, other.mContent)
-                && Objects.equals(imageUri, other.imageUri);
+                && Objects.equals(uri, other.uri);
     }
 
     @Override
@@ -44,6 +50,6 @@ public class CopyHistoryItem {
 
     @Override
     public int hashCode() {
-        return Objects.hash(mContent, imageUri, mTimeStamp);
+        return Objects.hash(mContent, uri, mTimeStamp);
     }
 }

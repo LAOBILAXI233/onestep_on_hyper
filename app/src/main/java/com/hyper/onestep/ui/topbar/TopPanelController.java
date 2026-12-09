@@ -178,6 +178,11 @@ public final class TopPanelController implements AutoCloseable {
         LauncherApp createLauncherApp(String packageName);
         void addOrFocusApp(LauncherApp app);
         void showTopRegionContent(ContentView.ContentType contentType);
+        void onPinnedComponentVisibilityChanged();
+        boolean canResizePinnedStrip();
+        int pinnedStripHeight();
+        void onPinnedStripResize(int height);
+        void onPinnedStripToggle();
         int dp(float value);
     }
 
@@ -191,6 +196,7 @@ public final class TopPanelController implements AutoCloseable {
     private static final long TOP_COMPONENT_TIMER_ID = 3L;
     private static final long TOP_COMPONENT_RECORDING_ID = 4L;
     private static final long TOP_COMPONENT_STOPWATCH_ID = 5L;
+    private static final long TOP_COMPONENT_PINNED_ID = 6L;
     private static final long TIMER_MILLISECOND_REFRESH_INTERVAL_MS = 33L;
     private static final int DEFERRED_MEDIA_SESSION_REFRESH = 1;
     private static final int DEFERRED_MEDIA_UI_REFRESH = 1 << 1;
@@ -214,6 +220,12 @@ public final class TopPanelController implements AutoCloseable {
     private View topStopwatchComponentView;
     private View topRecordingComponentView;
     private View topRegionsComponentView;
+    private View topPinnedComponentView;
+    private boolean pinnedComponentAvailable;
+    private boolean pinnedComponentVisible;
+    private boolean restorePinnedComponentPage;
+    private float pageIndicatorDownX;
+    private float pageIndicatorDownY;
     private final Map<ContentView.ContentType, View> topRegionEntries = new HashMap<>();
     private ContentView.ContentType activeTopRegion;
     private ImageView topNavigationDirectionView;
@@ -236,6 +248,11 @@ public final class TopPanelController implements AutoCloseable {
     private ImageView topRecordingToggleView;
     private ImageView topRecordingStopView;
     private boolean topComponentAreaVisible;
+    private View topComponentArea;
+    private View pinnedResizeHandle;
+    private float resizeDownY;
+    private int resizeStartHeight;
+    private boolean pinnedDragging;
     private AmapNavigationClient amapNavigationClient;
     private AmapNavigationClient.NavigationState activeNavigationState;
     private MediaNotificationListenerService.TopComponentNotificationSnapshot activeTimerComponent;
@@ -321,7 +338,10 @@ public final class TopPanelController implements AutoCloseable {
     }
 
     public View createView() {
+        restorePinnedComponentPage |= isPinnedComponentSelected();
         FrameLayout mediaArea = new FrameLayout(activity);
+        topComponentArea = mediaArea;
+        pinnedResizeHandle = null;
         mediaArea.setBackgroundColor(Color.TRANSPARENT);
         topComponentPager = null;
         topComponentPagerAdapter = null;
@@ -334,6 +354,7 @@ public final class TopPanelController implements AutoCloseable {
         topStopwatchComponentView = null;
         topRecordingComponentView = null;
         topRegionsComponentView = null;
+        topPinnedComponentView = null;
         topRegionEntries.clear();
         activeTopRegion = null;
         topTimerAppIconView = null;
@@ -342,10 +363,12 @@ public final class TopPanelController implements AutoCloseable {
         topStopwatchSecondaryActionView = null;
         topComponentAreaVisible = shouldShowTopComponentArea();
         if (!topComponentAreaVisible) {
+            updatePinnedComponentVisibility();
             return mediaArea;
         }
         if (callbacks.pipActive()) {
             addPipDockSlot(mediaArea);
+            updatePinnedComponentVisibility();
             return mediaArea;
         }
 
@@ -355,6 +378,8 @@ public final class TopPanelController implements AutoCloseable {
         topStopwatchComponentView = createTopComponentPage(createTopTimerComponent(true));
         topRecordingComponentView = createTopComponentPage(createTopRecordingComponent());
         topRegionsComponentView = createTopComponentPage(createTopRegionsComponent());
+        // The native task is laid out by the workspace over this page.
+        topPinnedComponentView = new View(activity);
 
         ViewPager2 pager = new ViewPager2(activity);
         topComponentPager = pager;
@@ -369,8 +394,18 @@ public final class TopPanelController implements AutoCloseable {
         pager.registerOnPageChangeCallback(new ViewPager2.OnPageChangeCallback() {
             @Override
             public void onPageSelected(int position) {
+                if (topComponentPager != pager) return;
                 topComponentSelectedPosition = position;
                 updateTopComponentIndexIndicator();
+                updatePinnedComponentVisibility();
+                updatePinnedStripControls();
+                if (pinnedComponentAvailable) callbacks.onPinnedComponentVisibilityChanged();
+            }
+
+            @Override public void onPageScrollStateChanged(int state) {
+                if (topComponentPager != pager) return;
+                updatePinnedComponentVisibility();
+                if (state == ViewPager2.SCROLL_STATE_IDLE) updatePinnedStripControls();
             }
         });
 
@@ -379,19 +414,199 @@ public final class TopPanelController implements AutoCloseable {
         indexView.setOrientation(LinearLayout.HORIZONTAL);
         indexView.setGravity(Gravity.CENTER);
         FrameLayout.LayoutParams indexLp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, dp(12),
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(12),
                 Gravity.TOP | Gravity.CENTER_HORIZONTAL);
         indexLp.topMargin = getTopMediaPlayerTopMargin()
                 + callbacks.topMediaPlayerHeight() + dp(2);
+        indexView.setOnTouchListener(this::handlePageIndicatorSwipe);
         mediaArea.addView(indexView, indexLp);
+        View.OnLayoutChangeListener pinnedViewportChanged = (view, l, t, r, b, ol, ot, or, ob) -> {
+            if (topComponentArea == mediaArea && pinnedComponentVisible
+                    && (l != ol || t != ot || r != or || b != ob)) {
+                callbacks.onPinnedComponentVisibilityChanged();
+            }
+        };
+        mediaArea.addOnLayoutChangeListener(pinnedViewportChanged);
+        indexView.addOnLayoutChangeListener(pinnedViewportChanged);
 
         FrameLayout.LayoutParams playerLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, callbacks.topMediaPlayerHeight(),
                 Gravity.TOP);
         playerLp.topMargin = getTopMediaPlayerTopMargin();
         mediaArea.addView(pager, playerLp);
+        // The expanded pager can cover this row. Keep the dot taps and swipes on top.
+        indexView.bringToFront();
+        FrameLayout handle = new FrameLayout(activity);
+        handle.setVisibility(View.GONE);
+        handle.setFocusable(true);
+        handle.setContentDescription(activity.getString(R.string.workspace_resize_pinned));
+        handle.setOnClickListener(view -> callbacks.onPinnedStripToggle());
+        handle.setOnTouchListener(this::handlePinnedResize);
+        View grip = new View(activity);
+        GradientDrawable gripBackground = new GradientDrawable();
+        gripBackground.setColor(0xAAFFFFFF);
+        gripBackground.setCornerRadius(dp(2));
+        grip.setBackground(gripBackground);
+        handle.addView(grip, new FrameLayout.LayoutParams(dp(30), dp(3), Gravity.CENTER));
+        mediaArea.addView(handle, new FrameLayout.LayoutParams(dp(88), dp(24),
+                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL));
+        pinnedResizeHandle = handle;
         updateTopStatusComponentViews();
+        updatePinnedStripControls();
         return mediaArea;
+    }
+
+    public void setPinnedComponentAvailable(boolean available, boolean select) {
+        pinnedComponentAvailable = available;
+        restorePinnedComponentPage = available && (select || restorePinnedComponentPage);
+        if (topComponentAreaVisible != shouldShowTopComponentArea()) {
+            rebuildTopChromeContent();
+        } else {
+            refreshTopComponentPagerPages();
+            updateTopComponentIndexIndicator();
+        }
+    }
+
+    public boolean isPinnedComponentVisible() { return pinnedComponentVisible; }
+
+    /** The live top task uses the component strip, not the media card's centered frame. */
+    public Rect getPinnedViewport(View workspace) {
+        View area = topComponentArea;
+        View indicator = topComponentIndexView;
+        if (area == null || indicator == null || !area.isLaidOut() || !indicator.isLaidOut()
+                || !area.isAttachedToWindow() || area.getWidth() <= 0 || area.getHeight() <= 0) {
+            return new Rect();
+        }
+        int[] origin = new int[2];
+        int[] location = new int[2];
+        workspace.getLocationInWindow(origin);
+        area.getLocationInWindow(location);
+        int clippedTop = location[1] - origin[1];
+        int clippedBottom = clippedTop + Math.min(area.getHeight(), indicator.getTop() - dp(2));
+        return new Rect(location[0] - origin[0], clippedTop,
+                location[0] - origin[0] + area.getWidth(), clippedBottom);
+    }
+
+    public void updatePinnedStripControls() {
+        View indicator = topComponentIndexView;
+        View handle = pinnedResizeHandle;
+        if (indicator == null || handle == null) return;
+        boolean pinPage = isPinnedComponentSelected();
+        updateComponentPagerArea(pinPage);
+        boolean resize = pinPage && callbacks.canResizePinnedStrip();
+        handle.setVisibility(resize ? View.VISIBLE : View.GONE);
+        handle.setEnabled(resize && pinnedComponentVisible);
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) indicator.getLayoutParams();
+        int gravity = (pinPage ? Gravity.BOTTOM : Gravity.TOP) | Gravity.CENTER_HORIZONTAL;
+        int top = pinPage ? 0 : getTopMediaPlayerTopMargin() + callbacks.topMediaPlayerHeight() + dp(2);
+        int bottom = pinPage ? dp(resize ? 24 : 2) : 0;
+        if (lp.gravity != gravity || lp.topMargin != top || lp.bottomMargin != bottom) {
+            lp.gravity = gravity;
+            lp.topMargin = top;
+            lp.bottomMargin = bottom;
+            indicator.setLayoutParams(lp);
+        }
+    }
+
+    private void updateComponentPagerArea(boolean pinPage) {
+        ViewPager2 pager = topComponentPager;
+        if (pager == null || !(pager.getLayoutParams() instanceof FrameLayout.LayoutParams lp)) return;
+        // Match the actual pin strip, not the configured height of the media card. Keep the
+        // expanded touch region until a swipe away has finished, so the pager cannot shrink
+        // underneath the pointer. The native task still gets its own in-window touches.
+        boolean expanded = pinPage || (lp.height == ViewGroup.LayoutParams.MATCH_PARENT
+                && pager.getScrollState() != ViewPager2.SCROLL_STATE_IDLE);
+        int height = expanded ? ViewGroup.LayoutParams.MATCH_PARENT : callbacks.topMediaPlayerHeight();
+        int top = expanded ? 0 : getTopMediaPlayerTopMargin();
+        if (lp.height == height && lp.topMargin == top) return;
+        lp.height = height;
+        lp.topMargin = top;
+        pager.setLayoutParams(lp);
+    }
+
+    private boolean handlePinnedResize(View handle, MotionEvent event) {
+        switch (event.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN -> {
+                if (!callbacks.canResizePinnedStrip() || !pinnedComponentVisible) return false;
+                resizeDownY = event.getRawY();
+                resizeStartHeight = callbacks.pinnedStripHeight();
+                pinnedDragging = false;
+                if (handle.getParent() != null) handle.getParent().requestDisallowInterceptTouchEvent(true);
+            }
+            case MotionEvent.ACTION_MOVE -> {
+                int dy = Math.round(event.getRawY() - resizeDownY);
+                if (pinnedDragging || Math.abs(dy) >= dp(6)) {
+                    pinnedDragging = true;
+                    callbacks.onPinnedStripResize(resizeStartHeight + dy);
+                }
+            }
+            case MotionEvent.ACTION_UP -> {
+                if (pinnedDragging) {
+                    callbacks.onPinnedStripResize(resizeStartHeight + Math.round(event.getRawY() - resizeDownY));
+                } else {
+                    handle.performClick();
+                }
+                pinnedDragging = false;
+                if (handle.getParent() != null) handle.getParent().requestDisallowInterceptTouchEvent(false);
+            }
+            case MotionEvent.ACTION_CANCEL -> {
+                pinnedDragging = false;
+                if (handle.getParent() != null) handle.getParent().requestDisallowInterceptTouchEvent(false);
+            }
+            default -> { }
+        }
+        return true;
+    }
+
+    public boolean isPinnedComponentSelected() {
+        return topComponentPager != null && topComponentPagerAdapter != null
+                && topComponentPagerAdapter.getPageId(topComponentPager.getCurrentItem()) == TOP_COMPONENT_PINNED_ID;
+    }
+
+    private void updatePinnedComponentVisibility() {
+        boolean visible = pinnedComponentAvailable && isPinnedComponentSelected()
+                && topComponentPager.getScrollState() == ViewPager2.SCROLL_STATE_IDLE;
+        if (visible != pinnedComponentVisible) {
+            pinnedComponentVisible = visible;
+            updatePinnedStripControls();
+            callbacks.onPinnedComponentVisibilityChanged();
+        }
+    }
+
+    private boolean handlePageIndicatorSwipe(View indicator, MotionEvent event) {
+        ViewPager2 pager = topComponentPager;
+        if (!pinnedComponentAvailable || pager == null || topComponentPagerAdapter.getItemCount() < 2) return false;
+        switch (event.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN -> {
+                pageIndicatorDownX = event.getX();
+                pageIndicatorDownY = event.getY();
+            }
+            case MotionEvent.ACTION_UP -> {
+                float dx = event.getX() - pageIndicatorDownX;
+                float dy = event.getY() - pageIndicatorDownY;
+                if (Math.abs(dx) >= dp(24) && Math.abs(dx) > Math.abs(dy)) {
+                    int step = dx < 0 ? 1 : -1;
+                    if (pager.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL) step = -step;
+                    int next = Math.max(0, Math.min(topComponentPagerAdapter.getItemCount() - 1,
+                            pager.getCurrentItem() + step));
+                    pager.setCurrentItem(next, true);
+                } else if (Math.abs(dx) < dp(8) && Math.abs(dy) < dp(8)) {
+                    selectPageAtIndicatorPoint((LinearLayout) indicator, event.getX());
+                }
+            }
+            default -> { }
+        }
+        return true;
+    }
+
+    private void selectPageAtIndicatorPoint(LinearLayout indicator, float x) {
+        for (int page = 0; page < indicator.getChildCount(); page++) {
+            View dot = indicator.getChildAt(page);
+            if (x >= dot.getLeft() - dp(3) && x < dot.getRight() + dp(3)) {
+                topComponentPager.setCurrentItem(page, true);
+                return;
+            }
+        }
     }
 
     private void addPipDockSlot(FrameLayout mediaArea) {
@@ -447,7 +662,8 @@ public final class TopPanelController implements AutoCloseable {
         LinearLayout component = new LinearLayout(activity);
         component.setOrientation(LinearLayout.HORIZONTAL);
         component.setBackgroundColor(Color.TRANSPARENT);
-        component.setContentDescription("最近媒体、近期文件、剪贴板");
+        component.setContentDescription(activity.getString(R.string.topbar_photo) + "、"
+                + activity.getString(R.string.topbar_file) + "、" + activity.getString(R.string.topbar_clipboard));
         int entryWeight = 1;
         component.addView(createTopRegionEntry(R.string.topbar_photo,
                         R.drawable.topbar_photo, ContentView.ContentType.PHOTO),
@@ -458,7 +674,7 @@ public final class TopPanelController implements AutoCloseable {
                 new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT,
                         entryWeight));
         component.addView(createTopRegionEntry(R.string.topbar_clipboard,
-                        R.drawable.topbar_clipboard, ContentView.ContentType.CLIPBOARD),
+                        R.drawable.topbar_transfer_station, ContentView.ContentType.CLIPBOARD),
                 new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT,
                         entryWeight));
         return component;
@@ -502,7 +718,7 @@ public final class TopPanelController implements AutoCloseable {
         TextView labelView = new TextView(activity);
         labelView.setText(labelRes);
         labelView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11);
-        labelView.setMaxLines(1);
+        labelView.setMaxLines(contentType == ContentView.ContentType.CLIPBOARD ? 2 : 1);
         labelView.setEllipsize(TextUtils.TruncateAt.END);
         labelView.setMaxWidth(dp(50));
         labelView.setTextColor(activity.getColor(R.color.topbar_text_color));
@@ -558,6 +774,28 @@ public final class TopPanelController implements AutoCloseable {
         return null;
     }
 
+    public View visibleTransferStationEntry() {
+        if (topComponentPager == null || topComponentPagerAdapter == null
+                || topComponentPagerAdapter.getPageId(topComponentPager.getCurrentItem()) != TOP_COMPONENT_REGIONS_ID) {
+            return null;
+        }
+        View entry = topRegionEntries.get(ContentView.ContentType.CLIPBOARD);
+        return entry != null && entry.isShown() && entry.isAttachedToWindow()
+                && entry.getWidth() > 0 && entry.getGlobalVisibleRect(transferStationVisibleBounds) ? entry : null;
+    }
+
+    private final Rect transferStationVisibleBounds = new Rect();
+    private boolean transferStationDropCue;
+
+    public void setTransferStationDropCue(boolean enabled) {
+        if (transferStationDropCue == enabled) return;
+        transferStationDropCue = enabled;
+        View entry = topRegionEntries.get(ContentView.ContentType.CLIPBOARD);
+        if (entry != null && entry.getParent() != null) {
+            applyTopRegionVisualState(entry, ContentView.ContentType.CLIPBOARD);
+        }
+    }
+
     private void refreshTopRegionVisuals() {
         for (Map.Entry<ContentView.ContentType, View> item : topRegionEntries.entrySet()) {
             View entry = item.getValue();
@@ -575,6 +813,13 @@ public final class TopPanelController implements AutoCloseable {
         float alpha = active ? 1f : (noneActive ? 1f : 0.35f);
         float translationY = active ? dp(-3) : (noneActive ? 0f : dp(2));
         entry.animate().cancel();
+        if (transferStationDropCue && contentType == ContentView.ContentType.CLIPBOARD) {
+            entry.setAlpha(1f);
+            entry.setScaleX(1f);
+            entry.setScaleY(1f);
+            entry.setTranslationY(0f);
+            return;
+        }
         entry.animate()
                 .scaleX(scale)
                 .scaleY(scale)
@@ -585,7 +830,7 @@ public final class TopPanelController implements AutoCloseable {
     }
 
     public boolean shouldShowTopComponentArea() {
-        return callbacks.topComponentsVisible();
+        return callbacks.topComponentsVisible() || (pinnedComponentAvailable && !callbacks.pipActive());
     }
 
     private View createTopNavigationComponent() {
@@ -995,13 +1240,24 @@ public final class TopPanelController implements AutoCloseable {
             pages.add(0, new TopComponentPage(TOP_COMPONENT_REGIONS_ID,
                     topRegionsComponentView));
         }
+        if (pinnedComponentAvailable && topPinnedComponentView != null) {
+            pages.add(new TopComponentPage(TOP_COMPONENT_PINNED_ID, topPinnedComponentView));
+        }
+        long requestedPageId = restorePinnedComponentPage ? TOP_COMPONENT_PINNED_ID : pendingTopComponentFocusId;
+        // A new notification page must not replace an open live task.
+        if (currentPageId == TOP_COMPONENT_PINNED_ID && !restorePinnedComponentPage) {
+            requestedPageId = RecyclerView.NO_ID;
+        }
         boolean pagesChanged = adapter.setPages(pages);
-        if (!pagesChanged && pendingTopComponentFocusId == RecyclerView.NO_ID) {
+        if (!pagesChanged && requestedPageId == RecyclerView.NO_ID) {
+            pendingTopComponentFocusId = RecyclerView.NO_ID;
             return;
         }
-        int targetPosition = adapter.indexOfPageId(pendingTopComponentFocusId);
+        int targetPosition = adapter.indexOfPageId(requestedPageId);
         boolean focusNewComponent = targetPosition >= 0;
+        boolean animateSelection = focusNewComponent && requestedPageId != TOP_COMPONENT_PINNED_ID;
         pendingTopComponentFocusId = RecyclerView.NO_ID;
+        restorePinnedComponentPage = false;
         if (!focusNewComponent) {
             targetPosition = adapter.indexOfPageId(currentPageId);
             if (targetPosition < 0) {
@@ -1011,10 +1267,11 @@ public final class TopPanelController implements AutoCloseable {
         }
         if (adapter.getItemCount() > 0) {
             topComponentSelectedPosition = targetPosition;
-            pager.setCurrentItem(targetPosition, focusNewComponent);
+            pager.setCurrentItem(targetPosition, animateSelection);
         } else {
             topComponentSelectedPosition = 0;
         }
+        updatePinnedComponentVisibility();
     }
 
     private TopComponentPage findTopComponentPage(List<TopComponentPage> pages, long pageId) {

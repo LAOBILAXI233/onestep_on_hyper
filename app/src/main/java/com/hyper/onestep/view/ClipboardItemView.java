@@ -133,6 +133,8 @@ public class ClipboardItemView extends LinearLayout {
                     mText.setVisibility(View.GONE);
                 }
             });
+        } else if (item.uri != null) {
+            mText.setText(item.fileName);
         } else {
             mText.setText(item.mContent);
         }
@@ -143,9 +145,9 @@ public class ClipboardItemView extends LinearLayout {
                 if (mDeleteAnimating || mBoundItem != item) {
                     return;
                 }
-                if (item.isImage()) {
+                if (item.uri != null) {
                     try {
-                        clipboard.copyImage(item.imageUri, item.imageMimeType);
+                        clipboard.copyAttachment(item);
                     } catch (RuntimeException error) {
                         Toast.makeText(mContext, R.string.fail_to_load_image, Toast.LENGTH_SHORT).show();
                         return;
@@ -154,8 +156,9 @@ public class ClipboardItemView extends LinearLayout {
                     Utils.copyText(mContext, item.mContent, false);
                 }
                 Utils.resumeSidebar(mContext);
-                Toast.makeText(mContext, item.isImage() ? R.string.clipboard_image_copied
-                        : R.string.text_copied, Toast.LENGTH_SHORT).show();
+                int copied = item.isImage() ? R.string.clipboard_image_copied
+                        : item.uri != null ? R.string.transfer_station_file_copied : R.string.text_copied;
+                Toast.makeText(mContext, copied, Toast.LENGTH_SHORT).show();
                 Tracker.onClick(Tracker.EVENT_COPY);
             }
         });
@@ -165,11 +168,10 @@ public class ClipboardItemView extends LinearLayout {
                 if (mSwiping || mDeleteAnimating || mBoundItem != item) {
                     return true;
                 }
-                if (item.isImage()) {
-                    if (mImage.getDrawable() != null) {
-                        view.setPressed(false);
-                        DragHelper.dragPanelImage(mImage, item.imageUri, item.imageMimeType);
-                    }
+                if (item.uri != null) {
+                    view.setPressed(false);
+                    View source = item.isImage() && mImage.getDrawable() != null ? mImage : view;
+                    DragHelper.dragPanelAttachment(source, item.uri, item.mimeType);
                 } else {
                     DragHelper.dragText(view, mContext, item.mContent);
                 }

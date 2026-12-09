@@ -5,6 +5,7 @@ import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.widget.ImageView;
 
+import com.hyper.onestep.data.settings.OneStepSettingsStore;
 import com.hyper.onestep.data.settings.WorkspaceExperimentalSettings;
 import com.hyper.onestep.model.LauncherApp;
 import com.hyper.onestep.ui.window.OneStepWindowView;
@@ -35,6 +36,8 @@ public final class SettingsPanelController {
         int topAppStripVerticalPaddingScalePct();
         boolean topComponentsVisible();
         int topComponentScalePct();
+        OneStepSettingsStore.DockOptions dockOptions();
+        void saveDockOptions(OneStepSettingsStore.DockOptions options);
         boolean statusBarSpacingEnabled();
         boolean bottomGestureSpacingEnabled();
         boolean windowImeEnabled();

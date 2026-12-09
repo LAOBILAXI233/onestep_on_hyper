@@ -1,7 +1,10 @@
 package com.hyper.onestep.feature.embedding;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
+
+import android.content.pm.ActivityInfo;
 
 import org.junit.Test;
 
@@ -10,8 +13,10 @@ public class WorkspaceTaskFrameTest {
 
     @Test
     public void reportedFullWidthSlotsFitAnAdaptiveCanvasWithoutStretching() {
-        var main = WorkspaceTaskFrame.matchingCanvas(1440, 3200, 1076, 2223);
-        var side = WorkspaceTaskFrame.matchingCanvas(1440, 3200, 356, 735);
+        var main = WorkspaceTaskFrame.adaptiveCanvas(1440, 3200, 1076, 2223,
+                ActivityInfo.SCREEN_ORIENTATION_LOCKED);
+        var side = WorkspaceTaskFrame.adaptiveCanvas(1440, 3200, 356, 735,
+                ActivityInfo.SCREEN_ORIENTATION_LOCKED);
         assertEquals(new WorkspaceTaskFrame.Canvas(1440, 2975), main);
         assertTrue(WorkspaceTaskFrame.fillsWithinPixel(main.width(), main.height(), 1076, 2223));
         assertTrue(WorkspaceTaskFrame.fillsWithinPixel(side.width(), side.height(), 356, 735));
@@ -26,6 +31,32 @@ public class WorkspaceTaskFrameTest {
         assertEquals(new WorkspaceTaskFrame.Canvas(2016, 1600), wide);
         assertTrue(WorkspaceTaskFrame.fillsWithinPixel(narrow.width(), narrow.height(), 420, 1200));
         assertTrue(WorkspaceTaskFrame.fillsWithinPixel(wide.width(), wide.height(), 1260, 1000));
+    }
+
+    @Test
+    public void pinnedPageFitsTheActualPortraitCanvasEvenWhenTheAppSupportsRotation() {
+        assertTrue(WorkspaceTaskFrame.preservesNativeCanvas(false, true));
+        // Previously an UNSPECIFIED app in this portrait geometry received 1440x287.
+        assertEquals(new WorkspaceTaskFrame.Canvas(1440, 287),
+                WorkspaceTaskFrame.adaptiveCanvas(1440, 3200, 1256, 250,
+                        ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED));
+        assertFit(1440, 3200, 92, 237, 1256, 250, 250f / 3200, 663.75f, 237);
+    }
+
+    @Test
+    public void rotatingToPhysicalLandscapeFitsTheRealWiderCanvasWithoutStretchingOrCropping() {
+        assertTrue(WorkspaceTaskFrame.preservesNativeCanvas(false, true));
+        var landscape = WorkspaceTaskFrame.fit(3200, 1440, 92, 237, 1256, 250);
+        var portrait = WorkspaceTaskFrame.fit(1440, 3200, 92, 237, 1256, 250);
+        assertTrue(landscape.scale() > portrait.scale());
+        assertFit(3200, 1440, 92, 237, 1256, 250, 250f / 1440, 442.2222f, 237);
+        assertTrue(landscape.x() + 3200 * landscape.scale() < 92 + 1256);
+    }
+
+    @Test
+    public void returningFromPinRestoresOrdinaryPanePolicyUnlessPreserveIsEnabled() {
+        assertFalse(WorkspaceTaskFrame.preservesNativeCanvas(false, false));
+        assertTrue(WorkspaceTaskFrame.preservesNativeCanvas(true, false));
     }
 
     @Test

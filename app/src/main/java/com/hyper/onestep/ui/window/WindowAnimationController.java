@@ -3,6 +3,7 @@ package com.hyper.onestep.ui.window;
 import android.animation.Animator;
 import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
+import android.animation.TimeInterpolator;
 import android.graphics.Rect;
 import android.os.Build;
 import android.os.Handler;
@@ -26,6 +27,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
+import java.util.function.DoubleConsumer;
 
 public final class WindowAnimationController {
     public interface Callbacks {
@@ -80,6 +82,12 @@ public final class WindowAnimationController {
 
     public void animate(Rect[] targetRects, Runnable onAnimationFinished,
                         boolean allowSurfaceLayerAnimation, boolean linear) {
+        animate(targetRects, onAnimationFinished, allowSurfaceLayerAnimation, linear, null, null);
+    }
+
+    public void animate(Rect[] targetRects, Runnable onAnimationFinished,
+                        boolean allowSurfaceLayerAnimation, boolean linear,
+                        TimeInterpolator interpolator, DoubleConsumer onProgress) {
         int animationGeneration = ++generation;
         clearPendingLayout();
         cancelActiveAnimation();
@@ -94,7 +102,7 @@ public final class WindowAnimationController {
                 changingWindowCount++;
             }
         }
-        if (changingWindowCount == 0) {
+        if (changingWindowCount == 0 && onProgress == null) {
             finishWindowFrameAnimation(targetRects, onAnimationFinished);
             return;
         }
@@ -108,13 +116,17 @@ public final class WindowAnimationController {
         callbacks.applyWindowZOrder();
         if (!surfaces.isEmpty() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             animateWindowSurfaceLayers(animationGeneration, targetRects, surfaces, frames,
-                    onAnimationFinished, linear);
+                    onAnimationFinished, linear, interpolator, onProgress);
             return;
         }
         // Shelf touch feedback also uses View.animate(). A slot touch must never cancel the
         // completion of the workspace transition or leave input gated on the old layout.
-        ValueAnimator animator = createWindowAnimator(linear);
-        animator.addUpdateListener(value -> applyFrames(frames, (float) value.getAnimatedValue()));
+        ValueAnimator animator = createWindowAnimator(linear, interpolator);
+        animator.addUpdateListener(value -> {
+            float progress = (float) value.getAnimatedValue();
+            applyFrames(frames, progress);
+            if (onProgress != null) onProgress.accept(progress);
+        });
         animator.addListener(new AnimatorListenerAdapter() {
             @Override public void onAnimationEnd(Animator animation) {
                 if (animationGeneration != generation || animation != windowAnimator) return;
@@ -172,10 +184,11 @@ public final class WindowAnimationController {
         }
     }
 
-    private ValueAnimator createWindowAnimator(boolean linear) {
+    private ValueAnimator createWindowAnimator(boolean linear, TimeInterpolator interpolator) {
         ValueAnimator animator = ValueAnimator.ofFloat(0f, 1f);
         animator.setDuration(animationDurationMs);
-        animator.setInterpolator(linear ? new LinearInterpolator() : new AccelerateDecelerateInterpolator());
+        animator.setInterpolator(interpolator != null ? interpolator
+                : linear ? new LinearInterpolator() : new AccelerateDecelerateInterpolator());
         windowAnimator = animator;
         return animator;
     }
@@ -217,7 +230,8 @@ public final class WindowAnimationController {
     private void animateWindowSurfaceLayers(int animationGeneration, Rect[] targetRects,
                                             List<WindowSurfaceAnimationTarget> targets,
                                             List<FrameTarget> frames,
-                                            Runnable onAnimationFinished, boolean linear) {
+                                            Runnable onAnimationFinished, boolean linear,
+                                            TimeInterpolator interpolator, DoubleConsumer onProgress) {
         boolean nativeFrames = targets.stream().allMatch(target -> target.host instanceof WorkspaceTaskHost);
         SurfaceControl.Transaction transaction = nativeFrames ? null : new SurfaceControl.Transaction();
         for (WindowSurfaceAnimationTarget target : targets) {
@@ -229,7 +243,7 @@ public final class WindowAnimationController {
         }
         if (transaction != null) transaction.apply();
 
-        ValueAnimator animator = createWindowAnimator(linear);
+        ValueAnimator animator = createWindowAnimator(linear, interpolator);
         windowSurfaceAnimationTargets = targets;
         final long animationStartNanos = SystemClock.elapsedRealtimeNanos();
         final long[] lastFrameStartNanos = {0L};
@@ -253,6 +267,7 @@ public final class WindowAnimationController {
             frameCount[0]++;
             float progress = (float) valueAnimator.getAnimatedValue();
             applyFrames(frames, progress);
+            if (onProgress != null) onProgress.accept(progress);
             for (WindowSurfaceAnimationTarget target : targets) {
                 target.apply(transaction, progress);
             }

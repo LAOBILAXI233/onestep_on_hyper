@@ -3,7 +3,7 @@
     <string name="scroll_to_top">回到顶部</string>
     <string name="topbar_photo">最近媒体</string>
     <string name="topbar_file">近期文件</string>
-    <string name="topbar_clipboard">剪贴板</string>
+    <string name="topbar_clipboard">中转站</string>
     <string name="topbar_bookmark">收藏</string>
     <string name="media_no_media">暂无媒体</string>
     <string name="media_hint">媒体控制会显示在这里</string>
@@ -21,7 +21,7 @@
     <string name="glass_panel_accessibility_title">工作区快捷操作</string>
     <string name="title_photo">最近媒体</string>
     <string name="title_file">近期的文件</string>
-    <string name="title_clipboard">近期复制或剪切过的文字</string>
+    <string name="title_clipboard">中转站</string>
     <string name="title_bookmark">最近书签</string>
     <string name="add_application_shortcut">点击添加应用快捷方式</string>
     <string name="add_contact_dingding">钉钉联系人</string>
@@ -31,10 +31,10 @@
     <string name="open_gallery">打开相册</string>
     <string name="title_confirm_delete_history_photo">清空记录后不会删除媒体文件</string>
     <string name="title_confirm_delete_history_file">清空记录后不会删除文件</string>
-    <string name="title_confirm_delete_history_clipboard">清空剪贴板内容将无法恢复</string>
+    <string name="title_confirm_delete_history_clipboard">清空中转站内容将无法恢复</string>
     <string name="title_confirm_delete_bookmark">清空收藏内容将无法恢复</string>
     <string name="clear">清空</string>
-    <string name="delete_clipboard_item">删除这条剪贴板内容</string>
+    <string name="delete_clipboard_item">删除这条中转站内容</string>
     <string name="add_wechat_hint">打开微信通讯录，点击你要添加的好友，进入好友详细资料界面，点击右上角图标，选择"添加到桌面"。移除桌面联系人时，侧边栏联系人不会消失</string>
 
     <string name="back_text">返回</string>
@@ -47,8 +47,11 @@
     <string name="photo_empty_hint">最近的图片、GIF 和视频会出现在这里</string>
     <string name="file_empty_text">文件记录为空</string>
     <string name="file_empty_hint">近期的文件将会出现在这里</string>
-    <string name="clipboard_empty_text">剪贴板为空</string>
-    <string name="clipboard_empty_hint">最近复制的文字和图片会出现在这里</string>
+    <string name="clipboard_empty_text">中转站为空</string>
+    <string name="clipboard_empty_hint">把文字、图片或文件拖入中转站。最近复制的内容也会出现在这里。</string>
+    <string name="transfer_station_file_copied">文件已复制</string>
+    <string name="transfer_station_saved">已存入中转站</string>
+    <string name="transfer_station_save_failed">未能存入中转站</string>
     <string name="clipboard_image">图片</string>
     <string name="clipboard_image_copied">图片已复制</string>
 
@@ -87,4 +90,5 @@
     <string name="contact_added">已添加</string>
     <string name="add_at_most_contact_number">最多可添加 %d 个联系人快捷方式</string>
     <string name="add_at_most_share_number">最多可添加 %d 个分享快捷方式</string>
+    <string name="workspace_resize_pinned">拖动调整置顶窗口高度，轻点展开或收起</string>
 </resources>

@@ -314,8 +314,8 @@ public class TopView extends FrameLayout {
                 R.dimen.topbar_file_icon_content_paddingTop));
         
         mClipboard.setText(R.string.topbar_clipboard);
-        mClipboard.setIconBackground(R.drawable.topbar_clipboard,
-                R.drawable.topbar_clipboard_dim);
+        mClipboard.setIconBackground(R.drawable.topbar_transfer_station,
+                R.drawable.topbar_transfer_station_dim);
         mViewToType.clear();
         mViewToType.put(mLegacyLeft, ContentType.NONE);
         mViewToType.put(mClipboard, ContentType.CLIPBOARD);

@@ -7,4 +7,5 @@ parcelable WorkspaceRunningTask {
     @nullable ComponentName launchComponent;
     @nullable ComponentName baseComponent;
     @nullable ComponentName topComponent;
+    int taskId = -1;
 }

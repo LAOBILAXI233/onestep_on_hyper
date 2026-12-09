@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="top_components_quick_hide">隐藏组件栏</string>
+    <string name="top_components_quick_show">显示组件栏</string>
+    <string name="workspace_dock_enter">进入 Dock 模式</string>
+    <string name="workspace_dock_exit">退出 Dock 模式</string>
+    <string name="workspace_dock_title">底部 Dock</string>
+    <string name="workspace_dock_settings">设置窗口</string>
+    <string name="workspace_dock_add">选择应用</string>
+    <string name="workspace_dock_no_apps">应用列表还没加载好</string>
+    <string name="workspace_dock_menu">Dock 模式</string>
+    <string name="workspace_dock_menu_summary">设置顶部显示和图标上滑行为</string>
+    <string name="workspace_dock_hide_components">隐藏顶部组件</string>
+    <string name="workspace_dock_hide_components_summary">仅在 Dock 模式下隐藏顶部组件和置顶预览</string>
+    <string name="workspace_dock_hide_app_list">隐藏应用列表</string>
+    <string name="workspace_dock_hide_app_list_summary">仅在 Dock 模式下隐藏顶部应用图标栏</string>
+    <string name="workspace_dock_force_stop">上滑结束应用后台</string>
+    <string name="workspace_dock_force_stop_summary">关闭时只隐藏本次 Dock 的图标，重新打开即恢复，不关闭任务；开启时强行停止应用。</string>
+    <string name="workspace_dock_dismiss_failed">未能完成 Dock 上滑操作</string>
+    <string name="workspace_dock_share_unsupported">该应用不支持接收这种内容</string>
+    <string name="workspace_dock_share_failed">未能将内容转发到 Dock 应用</string>
+    <string name="workspace_dock_glass">glassdock</string>
+    <string name="workspace_dock_glass_summary">将底部 Dock 换成半透明玻璃，带高光和折射感边缘</string>
+</resources>

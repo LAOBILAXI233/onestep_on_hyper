@@ -143,6 +143,7 @@ public final class DragShareSettings {
             "accessibility_blacklisted_packages";
     private static final String KEY_ACCESSIBILITY_LONG_PRESS_TIMEOUT_MILLIS =
             "accessibility_long_press_timeout_millis";
+    private static final String KEY_TWO_FINGER_LONG_PRESS = "two_finger_long_press";
     private static final String KEY_ACCESSIBILITY_RECOGNITION_SENSITIVITY_PERCENT =
             "accessibility_recognition_sensitivity_percent";
     private static final String KEY_LOG_LEVEL = "log_level";
@@ -172,6 +173,7 @@ public final class DragShareSettings {
     public final boolean accessibilityLandscapeRecognitionEnabled;
     public final Set<String> accessibilityBlacklistedPackages;
     public final int accessibilityLongPressTimeoutMillis;
+    public final boolean twoFingerLongPress;
     public final int accessibilityRecognitionSensitivityPercent;
     public final int logLevel;
     public final int logDestination;
@@ -681,7 +683,7 @@ public final class DragShareSettings {
                 accessibilityLandscapeRecognitionEnabled, accessibilityBlacklistedPackages,
                 accessibilityLongPressTimeoutMillis, accessibilityRecognitionSensitivityPercent,
                 preloadTextSegmenter, modernBlurRadiusDp, modernGlassOpacityPercent,
-                logLevel, logDestination, masterEnabled, DEFAULT_RESIDENT_ENABLED);
+                logLevel, logDestination, masterEnabled, DEFAULT_RESIDENT_ENABLED, false);
     }
 
     public DragShareSettings(
@@ -711,9 +713,11 @@ public final class DragShareSettings {
             int logLevel,
             int logDestination,
             boolean masterEnabled,
-            boolean residentEnabled) {
+            boolean residentEnabled,
+            boolean twoFingerLongPress) {
         this.masterEnabled = masterEnabled;
         this.residentEnabled = residentEnabled;
+        this.twoFingerLongPress = twoFingerLongPress;
         this.colorMode = colorMode == COLOR_DARK ? COLOR_DARK : COLOR_LIGHT;
         this.contentCaptureMode = normalizeContentCaptureMode(contentCaptureMode);
         this.uiStyle = uiStyle == STYLE_SIMPLE
@@ -868,7 +872,8 @@ public final class DragShareSettings {
                 preferences.getInt(KEY_LOG_LEVEL, DEFAULT_LOG_LEVEL),
                 preferences.getInt(KEY_LOG_DESTINATION, DEFAULT_LOG_DESTINATION),
                 readMasterEnabled(preferences),
-                preferences.getBoolean(KEY_RESIDENT_ENABLED, DEFAULT_RESIDENT_ENABLED));
+                preferences.getBoolean(KEY_RESIDENT_ENABLED, DEFAULT_RESIDENT_ENABLED),
+                preferences.getBoolean(KEY_TWO_FINGER_LONG_PRESS, false));
     }
 
     
@@ -925,7 +930,8 @@ public final class DragShareSettings {
                 logLevel,
                 logDestination,
                 enabled,
-                residentEnabled);
+                residentEnabled,
+                twoFingerLongPress);
     }
 
     public void saveLocal(Context context) {
@@ -936,6 +942,7 @@ public final class DragShareSettings {
                 .edit()
                 .putBoolean(KEY_MASTER_ENABLED, masterEnabled)
                 .putBoolean(KEY_RESIDENT_ENABLED, residentEnabled)
+                .putBoolean(KEY_TWO_FINGER_LONG_PRESS, twoFingerLongPress)
                 .putInt(KEY_COLOR_MODE, colorMode)
                 .putInt(KEY_CONTENT_CAPTURE_MODE, contentCaptureMode)
                 .putInt(KEY_UI_STYLE, uiStyle)
@@ -1000,6 +1007,7 @@ public final class DragShareSettings {
         Bundle result = new Bundle();
         result.putBoolean(KEY_MASTER_ENABLED, masterEnabled);
         result.putBoolean(KEY_RESIDENT_ENABLED, residentEnabled);
+        result.putBoolean(KEY_TWO_FINGER_LONG_PRESS, twoFingerLongPress);
         result.putInt(KEY_COLOR_MODE, colorMode);
         result.putInt(KEY_CONTENT_CAPTURE_MODE, contentCaptureMode);
         result.putInt(KEY_UI_STYLE, uiStyle);
@@ -1120,7 +1128,8 @@ public final class DragShareSettings {
                 bundle.getInt(KEY_LOG_LEVEL, DEFAULT_LOG_LEVEL),
                 bundle.getInt(KEY_LOG_DESTINATION, DEFAULT_LOG_DESTINATION),
                 bundle.getBoolean(KEY_MASTER_ENABLED, DEFAULT_MASTER_ENABLED),
-                bundle.getBoolean(KEY_RESIDENT_ENABLED, DEFAULT_RESIDENT_ENABLED));
+                bundle.getBoolean(KEY_RESIDENT_ENABLED, DEFAULT_RESIDENT_ENABLED),
+                bundle.getBoolean(KEY_TWO_FINGER_LONG_PRESS, false));
     }
 
     public boolean isSharingEnabled(boolean image) {

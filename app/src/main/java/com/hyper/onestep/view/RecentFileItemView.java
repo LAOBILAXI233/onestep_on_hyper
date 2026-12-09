@@ -86,7 +86,7 @@ public class RecentFileItemView extends LinearLayout {
         setOnLongClickListener(new View.OnLongClickListener() {
             @Override
             public boolean onLongClick(View v) {
-                DragHelper.dragFile(v, mContext, new File(info.filePath), info.mimeType);
+                DragHelper.dragPanelFile(v, new File(info.filePath), info.mimeType);
                 return true;
             }
         });

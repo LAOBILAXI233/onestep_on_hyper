@@ -242,7 +242,7 @@ final class ModernOverlayWindow {
         decorView.setScaleY(ENTER_INITIAL_SCALE);
     }
 
-    private View decorView() {
+    View decorView() {
         Window window = dialog.getWindow();
         return window == null ? null : window.getDecorView();
     }

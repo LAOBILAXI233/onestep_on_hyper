@@ -22,6 +22,7 @@ public final class WorkspaceWindowProtocol {
     public static final long RECENTS_HANDOFF_TIMEOUT_MS = 2_500L;
     public static final String HOME_HANDLED = "handled";
     public static final String CONNECT = APP + ".action.CONNECT_NATIVE_WORKSPACE_V4";
+    public static final String CAPTURE_TILE_TASK = APP + ".action.CAPTURE_TILE_TASK";
     public static final String LEGACY_COMMANDS = APP + ".action.REQUEST_WORKSPACE_COMMANDS";
     public static final String LEGACY_COMMAND_PERMISSION = APP + ".permission.REQUEST_WORKSPACE_COMMANDS";
     public static final String TAKE_LEGACY_COMMANDS = "takeLegacyWorkspaceCommands";
@@ -30,7 +31,11 @@ public final class WorkspaceWindowProtocol {
     public static final String HOST_TASK = "workspace_host_task";
     public static final String TOOLS_WINDOW_TITLE = "Van Step top tools";
     public static final String DROP_WINDOW_TITLE = "Van Step drag target";
+    public static final String DOCK_WINDOW_TITLE = "Van Step workspace dock";
+    public static final String DOCK_PREVIEW_WINDOW_TITLE = "Van Step Dock preview";
+    public static final String MOVE_WINDOW_TITLE = "Van Step move window";
     public static final int MAX_TASKS = com.hyper.onestep.data.settings.WorkspaceExperimentalSettings.MAX_WINDOWS;
+    public static final int PINNED_HISTORY_POSITION = MAX_TASKS;
     public static final int NORMAL_TASK_CAPACITY =
             com.hyper.onestep.data.settings.WorkspaceExperimentalSettings.NORMAL_CAPACITY;
     public static final int NO_TASK = -1;

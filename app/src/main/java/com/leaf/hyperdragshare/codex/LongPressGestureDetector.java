@@ -5,9 +5,12 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.view.MotionEvent;
 
+import java.util.function.BooleanSupplier;
+
 public final class LongPressGestureDetector {
     enum State {
         IDLE,
+        WAITING_FOR_SECOND_POINTER,
         PENDING_LONG_PRESS,
         CAPTURING_CONTENT,
         DRAGGING,
@@ -26,6 +29,10 @@ public final class LongPressGestureDetector {
         void onDrag(int action, float x, float y, long eventTime);
 
         void onGestureCancelled(long gestureId);
+
+        default boolean prefersNativeVerticalScroll() { return false; }
+
+        default void onCaptureYieldedToScroll(long gestureId) {}
     }
 
     interface Clock {
@@ -51,7 +58,10 @@ public final class LongPressGestureDetector {
     private float downY;
     private float latestX;
     private float latestY;
+    private float secondDownX;
+    private float secondDownY;
     private float effectiveSlop;
+    private boolean twoFingerGesture;
 
     public LongPressGestureDetector(
             long timeoutMillis,
@@ -86,34 +96,27 @@ public final class LongPressGestureDetector {
         }
         switch (action) {
             case MotionEvent.ACTION_DOWN:
-                cancelCurrentLocked();
-                gestureId++;
-                downX = x;
-                downY = y;
-                latestX = x;
-                latestY = y;
-                if (callback != null && callback.isLongPressAllowed()) {
-                    long effectiveTimeout = callback.longPressTimeoutMillis(downX, downY);
-                    if (effectiveTimeout <= 0) {
-                        effectiveTimeout = timeoutMillis;
-                    }
-                    effectiveSlop = callback.gestureTouchSlopPx(downX, downY);
-                    if (effectiveSlop <= 0f) {
-                        effectiveSlop = touchSlop;
-                    }
-                    state = State.PENDING_LONG_PRESS;
-                    scheduler.postDelayed(timeoutRunnable, effectiveTimeout);
-                } else {
-                    state = State.IGNORED_UNTIL_UP;
-                }
+                onDown(x, y, false);
                 return;
             case MotionEvent.ACTION_MOVE:
                 latestX = x;
                 latestY = y;
-                if (state == State.PENDING_LONG_PRESS
-                        && distanceSquared(x, y, downX, downY) > effectiveSlop * effectiveSlop) {
-                    scheduler.removeCallbacks(timeoutRunnable);
-                    state = State.IGNORED_UNTIL_UP;
+                // A vertical swipe may begin while Assist or snapshot capture is still pending.
+                // Keep that input stream on the app instead of cancelling it when preview is ready.
+                if ((state == State.PENDING_LONG_PRESS || state == State.CAPTURING_CONTENT)
+                        && !twoFingerGesture && callback != null && callback.prefersNativeVerticalScroll()) {
+                    float dx = Math.abs(x - downX);
+                    float dy = Math.abs(y - downY);
+                    if (dy > touchSlop && dy > dx * 1.3f) {
+                        if (state == State.CAPTURING_CONTENT) callback.onCaptureYieldedToScroll(gestureId);
+                        cancelBeforeDrag();
+                        return;
+                    }
+                }
+                if ((state == State.WAITING_FOR_SECOND_POINTER || state == State.PENDING_LONG_PRESS
+                        || (state == State.CAPTURING_CONTENT && twoFingerGesture))
+                        && movedBeyondSlop(x, y, downX, downY)) {
+                    cancelBeforeDrag();
                 } else if (state == State.DRAGGING && callback != null) {
                     callback.onDrag(action, x, y, eventTime);
                 }
@@ -141,6 +144,60 @@ public final class LongPressGestureDetector {
             default:
                 return;
         }
+    }
+
+    public synchronized void onDown(float x, float y, boolean twoFinger) {
+        cancelCurrentLocked();
+        gestureId++;
+        downX = latestX = x;
+        downY = latestY = y;
+        twoFingerGesture = twoFinger;
+        if (!Float.isFinite(x) || !Float.isFinite(y) || callback == null || !callback.isLongPressAllowed()) {
+            state = State.IGNORED_UNTIL_UP;
+            return;
+        }
+        effectiveSlop = callback.gestureTouchSlopPx(x, y);
+        if (effectiveSlop <= 0f) effectiveSlop = touchSlop;
+        if (twoFinger) {
+            // Let the app recognize a scroll or pinch at its normal movement threshold.
+            effectiveSlop = Math.min(effectiveSlop, touchSlop);
+            state = State.WAITING_FOR_SECOND_POINTER;
+        } else {
+            startTimer();
+        }
+    }
+
+    public synchronized boolean onSecondPointerDown(float firstX, float firstY, float x, float y,
+                                                    BooleanSupplier canStart) {
+        if (state != State.WAITING_FOR_SECOND_POINTER || movedBeyondSlop(firstX, firstY, downX, downY)
+                || !Float.isFinite(x) || !Float.isFinite(y) || !canStart.getAsBoolean()) {
+            cancelBeforeDrag();
+            return false;
+        }
+        latestX = firstX;
+        latestY = firstY;
+        secondDownX = x;
+        secondDownY = y;
+        startTimer();
+        return true;
+    }
+
+    public synchronized void onSecondPointerMove(float x, float y) {
+        if (movedBeyondSlop(x, y, secondDownX, secondDownY)) cancelBeforeDrag();
+    }
+
+    public synchronized void cancelBeforeDrag() {
+        if (state == State.WAITING_FOR_SECOND_POINTER || state == State.PENDING_LONG_PRESS
+                || state == State.CAPTURING_CONTENT) {
+            cancelCurrentLocked();
+            state = State.IGNORED_UNTIL_UP;
+        }
+    }
+
+    private void startTimer() {
+        long configuredTimeout = callback.longPressTimeoutMillis(downX, downY);
+        state = State.PENDING_LONG_PRESS;
+        scheduler.postDelayed(timeoutRunnable, configuredTimeout > 0 ? configuredTimeout : timeoutMillis);
     }
 
     public synchronized boolean beginDragging(long completedGestureId) {
@@ -211,6 +268,11 @@ public final class LongPressGestureDetector {
         float dx = x1 - x2;
         float dy = y1 - y2;
         return dx * dx + dy * dy;
+    }
+
+    private boolean movedBeyondSlop(float x, float y, float originX, float originY) {
+        return !Float.isFinite(x) || !Float.isFinite(y)
+                || distanceSquared(x, y, originX, originY) > effectiveSlop * effectiveSlop;
     }
 
     private static final class HandlerScheduler implements Scheduler {

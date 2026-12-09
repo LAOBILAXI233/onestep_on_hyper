@@ -1,5 +1,9 @@
 package com.hyper.onestep.hook;
 
+import android.app.ActivityOptions;
+import android.graphics.Rect;
+import android.view.Display;
+
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
@@ -9,11 +13,54 @@ import java.util.List;
 
 /** Resolves known framework signatures against the running build. */
 final class WorkspacePlatformMethods {
+    static final int WINDOWING_MODE_UNDEFINED = 0;
+    static final int WINDOWING_MODE_FULLSCREEN = 1;
+    static final int WINDOWING_MODE_FREEFORM = 5;
+
     private static final String[] INPUT_MANAGERS = {
             "android.hardware.input.InputManagerGlobal", "android.hardware.input.InputManager"
     };
 
     private WorkspacePlatformMethods() {}
+
+    /** Leave explicitly placed launches with Android and the OEM window manager. */
+    static boolean hasNativeLaunchPlacement(ActivityOptions options) throws ReflectiveOperationException {
+        if (options == null) return false;
+        Rect bounds = options.getLaunchBounds();
+        int mode = LaunchPlacement.mode == null ? WINDOWING_MODE_UNDEFINED
+                : (int) LaunchPlacement.mode.invoke(options);
+        int display = LaunchPlacement.display == null ? Display.INVALID_DISPLAY
+                : (int) LaunchPlacement.display.invoke(options);
+        Object injector = LaunchPlacement.injector == null ? null : LaunchPlacement.injector.invoke(options);
+        float scale = injector == null || LaunchPlacement.scale == null ? -1f
+                : (float) LaunchPlacement.scale.invoke(injector);
+        return hasNativeLaunchPlacement(mode, display, bounds != null && !bounds.isEmpty(), scale);
+    }
+
+    static boolean hasNativeLaunchPlacement(int mode, int display, boolean hasBounds, float freeformScale) {
+        return (mode != WINDOWING_MODE_UNDEFINED && mode != WINDOWING_MODE_FULLSCREEN)
+                || display > Display.DEFAULT_DISPLAY || hasBounds
+                || (Float.isFinite(freeformScale) && freeformScale > 0f);
+    }
+
+    static boolean isWorkspaceLaunchPreview(Object activity, Object launchingActivity) {
+        return activity != null && activity == launchingActivity;
+    }
+
+    private static final class LaunchPlacement {
+        static final Method mode = optionalMethod(ActivityOptions.class, "getLaunchWindowingMode");
+        static final Method display = optionalMethod(ActivityOptions.class, "getLaunchDisplayId");
+        static final Method injector = optionalMethod(ActivityOptions.class, "getActivityOptionsInjector");
+        static final Method scale = injector == null ? null : optionalMethod(injector.getReturnType(), "getFreeformScale");
+
+        private static Method optionalMethod(Class<?> owner, String name) {
+            try {
+                return method(owner, name);
+            } catch (NoSuchMethodException absent) {
+                return null;
+            }
+        }
+    }
 
     static Class<?> taskFragmentOrTask(Class<?> task) {
         try {

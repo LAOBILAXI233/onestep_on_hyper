@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="top_components_quick_hide">Hide components</string>
+    <string name="top_components_quick_show">Show components</string>
+    <string name="workspace_dock_enter">Enter Dock mode</string>
+    <string name="workspace_dock_exit">Exit Dock mode</string>
+    <string name="workspace_dock_title">Dock</string>
+    <string name="workspace_dock_settings">Settings window</string>
+    <string name="workspace_dock_add">Choose an app</string>
+    <string name="workspace_dock_no_apps">App list is not ready yet</string>
+    <string name="workspace_dock_menu">Dock mode</string>
+    <string name="workspace_dock_menu_summary">Top bars and swipe-up behavior</string>
+    <string name="workspace_dock_hide_components">Hide top widgets</string>
+    <string name="workspace_dock_hide_components_summary">Only hide the widgets and pinned preview while Dock mode is active</string>
+    <string name="workspace_dock_hide_app_list">Hide top app list</string>
+    <string name="workspace_dock_hide_app_list_summary">Only hide the top icon row while Dock mode is active</string>
+    <string name="workspace_dock_force_stop">Force stop apps on swipe up</string>
+    <string name="workspace_dock_force_stop_summary">Off: hide the icon until Dock mode is reopened. On: force stop the app.</string>
+    <string name="workspace_dock_dismiss_failed">Could not complete the Dock swipe action</string>
+    <string name="workspace_dock_share_unsupported">This app does not accept this type of share</string>
+    <string name="workspace_dock_share_failed">Could not send the content to the Dock app</string>
+    <string name="workspace_dock_glass">glassdock</string>
+    <string name="workspace_dock_glass_summary">Give the Dock a translucent capsule with reflective edges</string>
+</resources>

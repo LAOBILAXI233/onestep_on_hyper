@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android"
+    android:paddingMode="stack">
+    <item android:drawable="@drawable/topbar_transfer_station" />
+    <item>
+        <vector
+            android:width="45dp"
+            android:height="53dp"
+            android:viewportWidth="45"
+            android:viewportHeight="53">
+            <path
+                android:fillColor="#59000000"
+                android:pathData="M7.2,5.35 H37.8 Q40.9,5.35 40.9,8.45 V44.65 Q40.9,47.75 37.8,47.75 H7.2 Q4.1,47.75 4.1,44.65 V8.45 Q4.1,5.35 7.2,5.35 Z" />
+        </vector>
+    </item>
+</layer-list>

@@ -24,4 +24,5 @@ oneway interface IWorkspaceWindowClient {
     void onEdgeBack(IWorkspaceWindowControl control) = 9;
     void onLaunchProfileResolved(int slot, long request, in UserHandle user) = 10;
     void onDirectFocusChanged(IWorkspaceWindowControl control, int slot, long request) = 11;
+    void onPinnedContentAspectRatio(IWorkspaceWindowControl control, int slot, long request, float ratio) = 12;
 }

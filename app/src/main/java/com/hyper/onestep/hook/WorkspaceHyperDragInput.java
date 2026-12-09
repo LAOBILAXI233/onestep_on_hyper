@@ -16,6 +16,7 @@ import android.util.Log;
 import android.view.MotionEvent;
 import android.view.ViewConfiguration;
 
+import com.hyper.onestep.feature.logging.WorkspaceDiagnostics;
 import com.hyper.onestep.feature.tasks.WorkspaceWindowProtocol;
 import com.leaf.hyperdragshare.codex.DragShareSettings;
 import com.leaf.hyperdragshare.codex.HyperDragCapture;
@@ -43,10 +44,14 @@ final class WorkspaceHyperDragInput implements ServiceConnection, AutoCloseable 
     private ISystemHyperDrag client;
     private DragShareSettings settings;
     private boolean bound;
+    private boolean prioritizeNativeScroll;
     private boolean closed;
     private long panelDown = -1L;
     private long sent = -1L;
     private int dragPointerId = -1;
+    private int secondPointerId = -1;
+    private float secondX;
+    private float secondY;
     private final Runnable captureTimeout = () -> failCapture(sent, "timed out");
 
     WorkspaceHyperDragInput(Context context, Handler main, WorkspaceSystemTaskEngine engine,
@@ -66,6 +71,12 @@ final class WorkspaceHyperDragInput implements ServiceConnection, AutoCloseable 
 
             @Override public float gestureTouchSlopPx(float x, float y) {
                 return gestureSlop();
+            }
+
+            @Override public boolean prefersNativeVerticalScroll() { return prioritizeNativeScroll; }
+
+            @Override public void onCaptureYieldedToScroll(long id) {
+                WorkspaceDiagnostics.info("hyperdrag_touch", "gesture=" + id + " stage=yield_to_scroll");
             }
 
             @Override public void onLongPress(long id, float x, float y) { capture(id, x, y); }
@@ -109,8 +120,10 @@ final class WorkspaceHyperDragInput implements ServiceConnection, AutoCloseable 
                 @Override protected void onReceiveResult(int code, Bundle bundle) {
                     if (client != connected || closed || bundle == null) return;
                     boolean first = settings == null;
-                    settings = DragShareSettings.fromBundle(bundle);
-                    if (!allowsLongPress()) cancel();
+                    DragShareSettings updated = DragShareSettings.fromBundle(bundle);
+                    boolean triggerChanged = !first && settings.twoFingerLongPress != updated.twoFingerLongPress;
+                    settings = updated;
+                    if (triggerChanged || !allowsLongPress()) cancel();
                     if (first) Log.i(TAG, "HyperDrag system input connected");
                 }
             });
@@ -138,11 +151,8 @@ final class WorkspaceHyperDragInput implements ServiceConnection, AutoCloseable 
         int action = event.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) {
             cancel();
+            prioritizeNativeScroll = engine.isWorkspaceActiveForHyperDrag();
             dragPointerId = event.getPointerId(0);
-        } else if (action == MotionEvent.ACTION_POINTER_DOWN) {
-            // A second finger can scroll once the preview owns the first finger.
-            if (panelDown == -1L && (sent == -1L || gesture.isCapturing(sent))) cancel();
-            return;
         }
         if (dragPointerId == -1) return;
         int pointer = event.findPointerIndex(dragPointerId);
@@ -150,10 +160,38 @@ final class WorkspaceHyperDragInput implements ServiceConnection, AutoCloseable 
             cancel();
             return;
         }
+        if (action == MotionEvent.ACTION_POINTER_DOWN) {
+            if (panelDown != -1L) return;
+            if (event.getPointerCount() != 2) {
+                gesture.cancelBeforeDrag();
+                return;
+            }
+            int second = event.getActionIndex();
+            float x = event.getRawX(second);
+            float y = event.getRawY(second);
+            // A second finger can land on a notification, keyboard or OEM window while the first
+            // is still down in an app. Leave that stream with its original targets.
+            if (gesture.onSecondPointerDown(event.getRawX(pointer), event.getRawY(pointer), x, y,
+                    () -> engine.systemTouchOwnerAt(x, y) == null)) {
+                secondPointerId = event.getPointerId(second);
+                secondX = x;
+                secondY = y;
+            }
+            return;
+        }
         if (action == MotionEvent.ACTION_POINTER_UP) {
-            if (event.getActionIndex() != pointer) return;
+            if (event.getActionIndex() != pointer) {
+                if (event.getPointerId(event.getActionIndex()) == secondPointerId) {
+                    gesture.cancelBeforeDrag();
+                    secondPointerId = -1;
+                }
+                return;
+            }
             action = (event.getFlags() & MotionEvent.FLAG_CANCELED) != 0
                     ? MotionEvent.ACTION_CANCEL : MotionEvent.ACTION_UP;
+        }
+        if (action == MotionEvent.ACTION_UP && (event.getFlags() & MotionEvent.FLAG_CANCELED) != 0) {
+            action = MotionEvent.ACTION_CANCEL;
         }
         float x = event.getRawX(pointer);
         float y = event.getRawY(pointer);
@@ -162,18 +200,32 @@ final class WorkspaceHyperDragInput implements ServiceConnection, AutoCloseable 
             if (engine.isTextPanelFocused()) {
                 panelDown = event.getDownTime();
                 sendPointer(panelDown, action, x, y, time, true);
-                return;
+            } else {
+                gesture.onDown(x, y, settings != null && settings.twoFingerLongPress);
             }
+            return;
         }
         boolean finished = action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL;
-        if (finished) dragPointerId = -1;
         if (panelDown != -1L) {
             sendPointer(panelDown, action, x, y, time, true);
             if (finished) panelDown = -1L;
-            return;
+        } else {
+            if (action == MotionEvent.ACTION_MOVE && secondPointerId != -1) {
+                int second = event.findPointerIndex(secondPointerId);
+                if (second >= 0) gesture.onSecondPointerMove(event.getRawX(second), event.getRawY(second));
+                else gesture.cancelBeforeDrag();
+            }
+            gesture.onPointerEvent(action, x, y, time);
         }
-        // The detector locks the hit point at the long press and tracks movement separately.
-        gesture.onPointerEvent(action, x, y, time);
+        if (finished) {
+            dragPointerId = -1;
+            secondPointerId = -1;
+        }
+    }
+
+    boolean isDragPointerLift(MotionEvent event) {
+        return event.getActionMasked() == MotionEvent.ACTION_POINTER_UP
+                && event.getPointerId(event.getActionIndex()) == dragPointerId;
     }
 
     private float gestureSlop() {
@@ -201,6 +253,10 @@ final class WorkspaceHyperDragInput implements ServiceConnection, AutoCloseable 
             WorkspaceContentCapture.Target target = engine.contentAt(x, y);
             if (target == null || target.isTextPanel() || (!settings.residentEnabled && !target.inWorkspace())) {
                 failCapture(id, "no eligible source at the long-press point");
+                return;
+            }
+            if (!sameSourceUnderSecondPointer(target)) {
+                failCapture(id, "two fingers must touch the same source window");
                 return;
             }
             if (settings.isAccessibilityPackageBlacklisted(target.component().getPackageName())
@@ -269,11 +325,16 @@ final class WorkspaceHyperDragInput implements ServiceConnection, AutoCloseable 
     private boolean current(long id, WorkspaceContentCapture.Target target, float x, float y) {
         if (sent != id || !allowsLongPress() || !gesture.isCapturing(id)) return false;
         try {
-            return target.equals(engine.contentAt(x, y));
+            return target.equals(engine.contentAt(x, y)) && sameSourceUnderSecondPointer(target);
         } catch (ReflectiveOperationException | RuntimeException failure) {
             Log.w(TAG, "Cannot revalidate the HyperDrag source", failure);
             return false;
         }
+    }
+
+    private boolean sameSourceUnderSecondPointer(WorkspaceContentCapture.Target target)
+            throws ReflectiveOperationException {
+        return !settings.twoFingerLongPress || (secondPointerId != -1 && target.equals(engine.contentAt(secondX, secondY)));
     }
 
     private void show(long id, WorkspaceContentCapture.Target target, float x, float y, boolean image) {
@@ -297,6 +358,9 @@ final class WorkspaceHyperDragInput implements ServiceConnection, AutoCloseable 
     private void startPreview(long id) {
         main.removeCallbacks(captureTimeout);
         if (!gesture.beginDragging(id)) return;
+        if (prioritizeNativeScroll) {
+            WorkspaceDiagnostics.info("hyperdrag_touch", "gesture=" + id + " stage=claimed_for_drag");
+        }
         try {
             client.show(id, gesture.latestX(), gesture.latestY());
         } catch (RemoteException | RuntimeException failure) {
@@ -333,6 +397,7 @@ final class WorkspaceHyperDragInput implements ServiceConnection, AutoCloseable 
         sendPointer(panelDown, MotionEvent.ACTION_CANCEL, 0, 0, SystemClock.uptimeMillis(), true);
         panelDown = -1L;
         dragPointerId = -1;
+        secondPointerId = -1;
         gesture.cancel();
     }
 

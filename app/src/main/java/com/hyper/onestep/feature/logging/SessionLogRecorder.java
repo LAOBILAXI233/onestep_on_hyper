@@ -42,7 +42,12 @@ import java.util.concurrent.TimeUnit;
 public final class SessionLogRecorder {
     private static final String TAG = "VanStep";
     private static final String LOG_DIRECTORY_NAME = "session_logs";
-    private static final int COMPAT_EXPORT_LIMIT_BYTES = 256 * 1024;
+    private static final int COMPAT_EXPORT_LIMIT_BYTES = 512 * 1024;
+    private static final int CAPTURE_SEGMENT_BYTES = 512 * 1024;
+    private static final String RECORDED_PREFIX = "recorded-session-";
+    private static final long RECENT_RECORDING_MS = TimeUnit.DAYS.toMillis(1);
+    private static final int KEEP_RECORDINGS = 3;
+    private static volatile SessionLogRecorder activeRecording;
     private static final long COMPAT_SNAPSHOT_TIMEOUT_SECONDS = 3L;
 
     private static final List<String> LOGCAT_PREFIX_ARGUMENTS = Arrays.asList(
@@ -51,28 +56,8 @@ public final class SessionLogRecorder {
             "-b", "crash",
             "-v", "threadtime"
     );
-    private static final List<String> LOGCAT_FILTER_ARGUMENTS = Arrays.asList(
-            "VanStep:V",
-            WorkspaceDiagnostics.TAG + ":V",
-            "VanStepWorkspaceInput:V",
-            "VanStepNativeWindow:V",
-            "VanStepHyperDrag:V",
-            "OneStepGlobalGesture:V",
-            "AndroidRuntime:E",
-            "ActivityTaskManager:I",
-            "ActivityManager:I",
-            "ActivityTaskSupervisor:I",
-            "TaskOrganizer:I",
-            "WindowManager:I",
-            "WindowManagerShell:I",
-            "DisplayManager:I",
-            "DisplayManagerService:I",
-            "VirtualDisplayAdapter:I",
-            "InputDispatcher:I",
-            "InputMethodManager:I",
-            "InputMethodManagerService:I",
-            "*:W"
-    );
+    private static final List<String> LOGCAT_FILTER_ARGUMENTS =
+            List.of("-s", WorkspaceDiagnostics.TAG + ":I");
 
     private final Context context;
     private final Object stateLock = new Object();
@@ -99,19 +84,22 @@ public final class SessionLogRecorder {
             if (started || closed) {
                 return;
             }
-            prepareSessionLocked();
+            prepareSessionLocked(true);
             startCaptureLocked(sessionStartedAtMillis);
             started = true;
+            activeRecording = this;
         }
     }
 
-    private void prepareSessionLocked() {
+    private void prepareSessionLocked(boolean recording) {
         sessionStartedAtMillis = System.currentTimeMillis();
         File logDirectory = new File(context.getCacheDir(), LOG_DIRECTORY_NAME);
         if (!logDirectory.exists() && !logDirectory.mkdirs()) {
             Log.w(TAG, "Unable to create session log directory: " + logDirectory);
         }
-        sessionFile = new File(logDirectory, "current-session-" + UUID.randomUUID() + ".txt");
+        if (recording) pruneRecordings(logDirectory);
+        String prefix = recording ? RECORDED_PREFIX : "snapshot-";
+        sessionFile = new File(logDirectory, prefix + UUID.randomUUID() + ".txt");
         appendMarkerLocked(buildSessionHeader());
     }
 
@@ -133,7 +121,7 @@ public final class SessionLogRecorder {
                 ExportResult result;
                 try {
                     synchronized (stateLock) {
-                        if (sessionFile == null) prepareSessionLocked();
+                        if (sessionFile == null) prepareSessionLocked(false);
                         stopCaptureLocked();
                         appendMarkerLocked("\nexported_at="
                                 + formatReadableTimestamp(exportRequestedAtMillis) + "\n");
@@ -165,6 +153,8 @@ public final class SessionLogRecorder {
     }
 
     public static boolean exportSnapshot(Context context, String diagnosticSummary, ExportCallback callback) {
+        SessionLogRecorder active = activeRecording;
+        if (active != null && !active.closed) return active.export(diagnosticSummary, callback);
         SessionLogRecorder recorder = new SessionLogRecorder(context);
         boolean accepted = recorder.export(diagnosticSummary, result -> {
             recorder.close();
@@ -180,6 +170,7 @@ public final class SessionLogRecorder {
                 return;
             }
             closed = true;
+            if (activeRecording == this) activeRecording = null;
             stopCaptureLocked();
             appendMarkerLocked("\nsession_ended_at="
                     + formatReadableTimestamp(System.currentTimeMillis()) + "\n");
@@ -256,14 +247,9 @@ public final class SessionLogRecorder {
     private void startOutputPumpLocked(Process process) {
         File outputFile = sessionFile;
         Thread outputThread = new Thread(() -> {
-            try (InputStream inputStream = process.getInputStream();
-                    FileOutputStream outputStream = new FileOutputStream(outputFile, true)) {
-                byte[] buffer = new byte[16 * 1024];
-                int read;
-                while ((read = inputStream.read(buffer)) != -1) {
-                    outputStream.write(buffer, 0, read);
-                    outputStream.flush();
-                }
+            try (BufferedReader input = new BufferedReader(new InputStreamReader(
+                    process.getInputStream(), StandardCharsets.UTF_8))) {
+                pumpCompatibilityEvents(outputFile, input);
             } catch (IOException error) {
                 if (!closed) {
                     Log.w(TAG, "Session log output pump stopped unexpectedly", error);
@@ -273,6 +259,62 @@ public final class SessionLogRecorder {
         outputThread.setDaemon(true);
         captureOutputThread = outputThread;
         outputThread.start();
+    }
+
+    private void pumpCompatibilityEvents(File active, BufferedReader input) throws IOException {
+        FileOutputStream output = new FileOutputStream(active, true);
+        try {
+            long size = active.length();
+            String line;
+            while ((line = input.readLine()) != null) {
+                if (!line.contains(" " + WorkspaceDiagnostics.TAG + ": event=")) continue;
+                byte[] bytes = (line + "\n").getBytes(StandardCharsets.UTF_8);
+                if (bytes.length > CAPTURE_SEGMENT_BYTES) continue;
+                if (size + bytes.length > CAPTURE_SEGMENT_BYTES) {
+                    output.close();
+                    File previous = previousSegment(active);
+                    if ((previous.exists() && !previous.delete()) || !active.renameTo(previous)) {
+                        throw new IOException("Cannot rotate compatibility recording");
+                    }
+                    output = new FileOutputStream(active);
+                    size = 0;
+                }
+                output.write(bytes);
+                size += bytes.length;
+            }
+        } finally {
+            output.close();
+        }
+    }
+
+    private static File previousSegment(File file) {
+        return new File(file.getParentFile(), file.getName() + ".previous");
+    }
+
+    private static File[] recordings(File directory) {
+        if (directory == null) return new File[0];
+        File[] files = directory.listFiles((dir, name) -> name.startsWith(RECORDED_PREFIX)
+                && name.endsWith(".txt"));
+        if (files == null) return new File[0];
+        Arrays.sort(files, (a, b) -> Long.compare(b.lastModified(), a.lastModified()));
+        return files;
+    }
+
+    private static File recentRecording(File directory) {
+        File[] files = recordings(directory);
+        return files.length != 0 && System.currentTimeMillis() - files[0].lastModified() <= RECENT_RECORDING_MS
+                ? files[0] : null;
+    }
+
+    private static void pruneRecordings(File directory) {
+        File[] files = recordings(directory);
+        for (int i = 0; i < files.length; i++) {
+            if (i < KEEP_RECORDINGS - 1
+                    && System.currentTimeMillis() - files[i].lastModified() <= RECENT_RECORDING_MS) continue;
+            if (!files[i].delete()) Log.w(TAG, "Cannot prune old compatibility recording");
+            File previous = previousSegment(files[i]);
+            if (previous.exists() && !previous.delete()) Log.w(TAG, "Cannot prune old compatibility segment");
+        }
     }
 
     private void stopCaptureLocked() {
@@ -375,13 +417,8 @@ public final class SessionLogRecorder {
     }
 
     private void copySessionLog(OutputStream outputStream, String diagnostics, boolean recorded) throws IOException {
-        try (FileInputStream inputStream = new FileInputStream(sessionFile)) {
-            byte[] buffer = new byte[16 * 1024];
-            int read;
-            while ((read = inputStream.read(buffer)) != -1) {
-                outputStream.write(buffer, 0, read);
-            }
-        }
+        outputStream.write((buildSessionHeader() + "capture=" + (recorded ? "recording" : "snapshot") + "\n")
+                .getBytes(StandardCharsets.UTF_8));
         if (diagnostics != null && !diagnostics.isEmpty()) {
             outputStream.write(("\n--- Device and hook diagnostics ---\n" + diagnostics + "\n")
                     .getBytes(StandardCharsets.UTF_8));
@@ -396,6 +433,16 @@ public final class SessionLogRecorder {
             outputStream.write(("\n--- Hook compatibility trials ---\n" + trials + "\n")
                     .getBytes(StandardCharsets.UTF_8));
         }
+        File recording = recorded ? sessionFile : recentRecording(sessionFile.getParentFile());
+        if (recording != null) {
+            outputStream.write(("\n--- Recorded compatibility timeline ---\n"
+                    + "recording=" + (recorded ? "active" : "recent_opt_in")
+                    + " recorded_until=" + formatReadableTimestamp(recording.lastModified()) + "\n")
+                    .getBytes(StandardCharsets.UTF_8));
+            File previous = previousSegment(recording);
+            if (previous.isFile()) copyCompatibilityTail(previous, outputStream);
+            if (recording.isFile()) copyCompatibilityTail(recording, outputStream);
+        }
         copyAppLogs(outputStream);
         copyRecentCompatibilityEvents(outputStream, recorded);
         outputStream.flush();
@@ -407,7 +454,8 @@ public final class SessionLogRecorder {
         try {
             snapshot = File.createTempFile("vanstep-app-", ".log", context.getCacheDir());
             List<String> arguments = new ArrayList<>(LOGCAT_PREFIX_ARGUMENTS);
-            arguments.addAll(List.of("--pid=" + android.os.Process.myPid(), "-d", "-t", "1500"));
+            arguments.addAll(List.of("--pid=" + android.os.Process.myPid(), "-d", "-t", "1500",
+                    "-s", WorkspaceDiagnostics.TAG + ":I"));
             String status = dumpLog(snapshot, arguments, false, false);
             output.write(("app_snapshot=" + status + "\n").getBytes(StandardCharsets.UTF_8));
             if ("ok".equals(status)) copyCompatibilityTail(snapshot, output);
@@ -434,10 +482,13 @@ public final class SessionLogRecorder {
             if (!"ok".equals(status) && (hasReadLogs || useRoot)) {
                 arguments.add(0, "--pid=" + android.os.Process.myPid());
                 status = dumpLog(snapshot, arguments, false, true);
+                useRoot = false;
+                hasReadLogs = false;
                 output.write(("compat_snapshot_access=app_only result=" + status + "\n")
                         .getBytes(StandardCharsets.UTF_8));
             }
             if ("ok".equals(status)) {
+                output.write((describeOrigins(snapshot, useRoot || hasReadLogs) + "\n").getBytes(StandardCharsets.UTF_8));
                 copyCompatibilityTail(snapshot, output);
             }
         } catch (IOException | SecurityException unavailable) {
@@ -500,13 +551,40 @@ public final class SessionLogRecorder {
         }
     }
 
+    private String describeOrigins(File snapshot, boolean requestedSystemAccess) throws IOException {
+        boolean system = false;
+        boolean launcher = false;
+        boolean app = false;
+        String launcherPackage = describeHome().split(" ", 2)[0];
+        try (BufferedReader lines = new BufferedReader(new InputStreamReader(
+                new FileInputStream(snapshot), StandardCharsets.UTF_8))) {
+            for (String line; (line = lines.readLine()) != null;) {
+                if (!line.contains(" " + WorkspaceDiagnostics.TAG + ": event=")) continue;
+                system |= line.contains(" origin=system_server ") || line.contains(" process=system_server ");
+                launcher |= line.contains(" origin=" + launcherPackage + " ")
+                        || line.contains(" event=launcher_hooks ") || line.contains(": event=launcher_hooks ");
+                app |= line.contains(" origin=" + context.getPackageName() + " ");
+            }
+        }
+        return "compat_origins system_server=" + (system ? "seen" : "not_seen")
+                + " launcher=" + (launcher ? "seen" : "not_seen") + " app=" + (app ? "seen" : "not_seen")
+                + " system_access_requested=" + requestedSystemAccess
+                + " (not_seen can mean access restriction or an empty/rotated log buffer)";
+    }
+
     private String buildSessionHeader() {
-        return "VanStep session log\n"
+        return "VanStep compatibility report v" + WorkspaceDiagnostics.SCHEMA + "\n"
+                + "key=origin/pid/seq; t=ms_since_boot; slots=slot/request/task@bounds_px\n"
+                + "scope=compatibility_events_only; missing process logs do not prove hook absence\n"
                 + "session_started_at=" + formatReadableTimestamp(sessionStartedAtMillis) + "\n"
+                + "report_time=" + formatReadableTimestamp(System.currentTimeMillis()) + "\n"
                 + "app_version=" + readAppVersion() + "\n"
                 + "device=" + Build.MANUFACTURER + " " + Build.MODEL + " (" + Build.DEVICE + ")\n"
                 + "android=" + Build.VERSION.RELEASE + " (SDK " + Build.VERSION.SDK_INT + ")\n"
                 + "rom_build=" + Build.DISPLAY + " (" + Build.VERSION.INCREMENTAL + ")\n"
+                + "build_fingerprint=" + Build.FINGERPRINT + "\n"
+                + "security_patch=" + Build.VERSION.SECURITY_PATCH + "\n"
+                + "hardware=" + Build.HARDWARE + " abis=" + String.join(",", Build.SUPPORTED_ABIS) + "\n"
                 + "default_home=" + describeHome() + "\n"
                 + "default_display=" + describeDisplay() + "\n"
                 + "----------------------------------------\n";

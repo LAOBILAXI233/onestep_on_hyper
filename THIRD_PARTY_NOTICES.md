@@ -26,3 +26,14 @@ PERFORMANCE OF THIS SOFTWARE.
 VanStep uses AndroidX Compose Material Icons 1.7.8 for the Android vector
 drawables in `app/src/main/res/drawable/ic_van_*.xml`. These icons are licensed
 under the Apache License, Version 2.0.
+
+## SukiSU Nova manager: liquid-glass lens
+
+VanStep ports the SukiSU Nova manager bottom bar's lens and dispersion shaders
+at commit `fa770b1f0f3069a19a5e46a4389e6b32a11efb46`, from
+[SukiSU's Lens.kt](https://git.zako.shirkneko.top:20004/shirkneko/SukiSU/src/commit/fa770b1f0f3069a19a5e46a4389e6b32a11efb46/manager/app/src/main/java/com/sukisu/nova/ui/component/liquid/Lens.kt).
+The source identifies [Kyant0/AndroidLiquidGlass](https://github.com/Kyant0/AndroidLiquidGlass)
+and the compose-miuix-ui example as its upstream and marks the adaptation
+Apache-2.0. VanStep adapts the Compose effect to an Android View and uses only
+its own workspace wallpaper for the blur/refraction input.
+The Apache License 2.0 text is included in VanStep's open-source licenses screen.

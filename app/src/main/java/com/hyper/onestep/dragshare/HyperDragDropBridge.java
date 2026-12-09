@@ -1,5 +1,6 @@
 package com.hyper.onestep.dragshare;
 
+import android.graphics.Rect;
 import android.net.Uri;
 
 import androidx.annotation.Nullable;
@@ -19,7 +20,14 @@ public final class HyperDragDropBridge {
         BUILTIN_COPY
     }
 
+    @FunctionalInterface
+    public interface DockImageDrop {
+        void deliver(Uri uri, @Nullable File file, @Nullable String mime);
+    }
+
     public interface Host {
+        default boolean handlesDockDrag(float x, float y) { return false; }
+        default DockImageDrop prepareDockImageDrop(float x, float y) { return null; }
         boolean isWorkspacePoint(float x, float y);
 
         boolean onHyperDragStarted(String mimeType, boolean image, boolean textDirectToSlot);
@@ -28,7 +36,11 @@ public final class HyperDragDropBridge {
 
         int shareControlsBottomOnScreen();
 
-        void onHyperDragEnded();
+        boolean transferStationAt(float x, float y, Rect destination);
+
+        void onHyperDragEnded(boolean transferredToStation);
+
+        void onTransferStationAnimationFinished();
 
         Outcome onHyperDragDropped(float x, float y, @Nullable String text,
                 @Nullable Uri stagedImageUri, @Nullable File stagedImageFile,
@@ -67,16 +79,40 @@ public final class HyperDragDropBridge {
         }
     }
 
+    public static boolean handlesDockDrag(float x, float y) {
+        Host h = host;
+        return h != null && h.handlesDockDrag(x, y);
+    }
+
+    public static DockImageDrop prepareDockImageDrop(float x, float y) {
+        Host h = host;
+        return h == null ? null : h.prepareDockImageDrop(x, y);
+    }
+
     public static int shareControlsBottomOnScreen() {
         Host h = host;
         return h == null ? 0 : h.shareControlsBottomOnScreen();
     }
 
     public static void dragEnded() {
+        dragEnded(false);
+    }
+
+    public static void dragEnded(boolean transferredToStation) {
         Host h = host;
         if (h != null) {
-            h.onHyperDragEnded();
+            h.onHyperDragEnded(transferredToStation);
         }
+    }
+
+    public static boolean transferStationAt(float x, float y, Rect destination) {
+        Host h = host;
+        return h != null && h.transferStationAt(x, y, destination);
+    }
+
+    public static void transferStationAnimationFinished() {
+        Host h = host;
+        if (h != null) h.onTransferStationAnimationFinished();
     }
 
     public static Outcome dispatchDrop(float x, float y, @Nullable String text,

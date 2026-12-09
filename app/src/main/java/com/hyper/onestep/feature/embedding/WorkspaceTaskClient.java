@@ -60,6 +60,8 @@ public final class WorkspaceTaskClient implements AutoCloseable {
     private final Map<String, DesktopLaunchTicket> desktopLaunchTickets = new HashMap<>();
     private final BooleanSupplier animationRunning;
     private final IntSupplier mainSlot;
+    private final IntSupplier activeMainSlot;
+    private final IntSupplier ownedPinnedSlot;
     private final Supplier<Rect> launchCanvas;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final WorkspaceTaskHost[] tasks = new WorkspaceTaskHost[WorkspaceWindowProtocol.MAX_TASKS];
@@ -72,16 +74,23 @@ public final class WorkspaceTaskClient implements AutoCloseable {
     private volatile IWorkspaceWindowControl control;
     private IBinder.DeathRecipient controlDeath;
     private boolean parkedReattachment;
+    private boolean pinnedWindowSupported;
+    private int pinnedAspectSlot = WorkspaceWindowProtocol.NO_TASK;
+    private long pinnedAspectRequest;
+    private float pinnedAspectRatio;
+    private Runnable pinnedAspectChanged;
     private int connectionAttempts;
     private long connectionStartedAt;
     private long nextRequest;
     private long returnRequest;
     private Consumer<Boolean> returnResult;
     private FrameSet lastFrame = new FrameSet();
+    private ExistingTaskExchange pendingExchange;
     private FrameSet nextFrame = new FrameSet();
     private boolean navigationActive;
     private boolean allWindowsTouch;
     private boolean preserveTaskCanvas;
+    private boolean dockPresentation;
     private boolean windowImeEnabled;
     private boolean closed;
     private boolean taskStateRefreshQueued;
@@ -172,9 +181,29 @@ public final class WorkspaceTaskClient implements AutoCloseable {
 
         @Override public void onDirectFocusChanged(IWorkspaceWindowControl channel, int slot, long request) {
             if (fromSystem()) handler.post(() -> {
-                if (!allWindowsTouch || !navigationActive || returnRequest != 0 || !sameChannel(control, channel)) return;
+                if (!navigationActive || returnRequest != 0 || !sameChannel(control, channel)) return;
                 WorkspaceTaskHost target = find(slot, request);
-                if (target != null) directFocus.accept(target);
+                if (target == null) return;
+                int pin = ownedPinnedSlot.getAsInt();
+                if (allWindowsTouch || (pin >= 0
+                        && (target.layoutSlot() == pin || target.layoutSlot() == activeMainSlot.getAsInt()))) {
+                    directFocus.accept(target);
+                }
+            });
+        }
+
+        @Override public void onPinnedContentAspectRatio(IWorkspaceWindowControl channel, int slot,
+                                                          long request, float ratio) {
+            if (!fromSystem() || !Float.isFinite(ratio) || ratio <= 0f) return;
+            handler.post(() -> {
+                if (!navigationActive || returnRequest != 0 || !sameChannel(control, channel)) return;
+                WorkspaceTaskHost target = find(slot, request);
+                if (target == null || target.layoutSlot() != ownedPinnedSlot.getAsInt()) return;
+                if (slot == pinnedAspectSlot && request == pinnedAspectRequest && ratio == pinnedAspectRatio) return;
+                pinnedAspectSlot = slot;
+                pinnedAspectRequest = request;
+                pinnedAspectRatio = ratio;
+                if (pinnedAspectChanged != null) pinnedAspectChanged.run();
             });
         }
 
@@ -218,7 +247,8 @@ public final class WorkspaceTaskClient implements AutoCloseable {
                                Runnable edgeBack,
                                Consumer<NavigationPlacement> navigationTaskPlaced,
                                Consumer<DesktopLaunch> desktopLaunch,
-                               BooleanSupplier animationRunning, IntSupplier mainSlot,
+                               BooleanSupplier animationRunning, IntSupplier mainSlot, IntSupplier activeMainSlot,
+                               IntSupplier ownedPinnedSlot,
                                Supplier<Rect> launchCanvas) {
         this.context = context;
         this.hostTaskId = hostTaskId;
@@ -234,6 +264,8 @@ public final class WorkspaceTaskClient implements AutoCloseable {
         this.desktopLaunch = desktopLaunch;
         this.animationRunning = animationRunning;
         this.mainSlot = mainSlot;
+        this.activeMainSlot = activeMainSlot;
+        this.ownedPinnedSlot = ownedPinnedSlot;
         this.launchCanvas = launchCanvas;
         root.getViewTreeObserver().addOnPreDrawListener(presentation);
         connect();
@@ -306,9 +338,15 @@ public final class WorkspaceTaskClient implements AutoCloseable {
         } catch (RemoteException | RuntimeException ignored) {
             // Older loaded backends can restore a task once its slot is visible.
         }
+        try {
+            pinnedWindowSupported = channel.supportsPinnedWindow();
+        } catch (RemoteException | RuntimeException ignored) {
+            // Keep using the original placement command with older loaded backends.
+        }
         this.history = List.copyOf(history);
         handler.removeCallbacks(connectRetry);
         if (preserveTaskCanvas) send(channel, remote -> remote.setPreserveTaskCanvas(true));
+        if (dockPresentation) send(channel, remote -> remote.setDockPresentation(true));
         if (allWindowsTouch) send(channel, remote -> remote.setAllWindowsTouch(true));
         if (windowImeEnabled) send(channel, remote -> remote.setWindowImeEnabled(true));
         if (navigationActive) send(channel, remote -> remote.setNavigationActive(true));
@@ -342,7 +380,14 @@ public final class WorkspaceTaskClient implements AutoCloseable {
         controlDeath = null;
         control = null;
         parkedReattachment = false;
+        pinnedWindowSupported = false;
+        boolean hadPinnedAspect = pinnedAspectRatio > 0f;
+        pinnedAspectRatio = 0f;
+        pinnedAspectSlot = WorkspaceWindowProtocol.NO_TASK;
+        pinnedAspectRequest = 0L;
+        if (!closed && hadPinnedAspect && pinnedAspectChanged != null) pinnedAspectChanged.run();
         desktopLaunchTickets.clear();
+        pendingExchange = null;
         lastFrame.count = 0;
     }
 
@@ -375,6 +420,29 @@ public final class WorkspaceTaskClient implements AutoCloseable {
             return channel.getRunningTasks();
         } catch (RemoteException | RuntimeException failure) {
             return null;
+        }
+    }
+
+    public android.graphics.Bitmap captureDockPreview(LauncherApp app, int preferredTaskId) {
+        IWorkspaceWindowControl channel = control;
+        if (channel == null || app == null) return null;
+        try (android.hardware.HardwareBuffer buffer =
+                     channel.captureDockPreview(app.componentName, app.userId(), preferredTaskId)) {
+            return buffer == null ? null : android.graphics.Bitmap.wrapHardwareBuffer(buffer, null);
+        } catch (RemoteException | RuntimeException failure) {
+            return null;
+        }
+    }
+
+    public int dismissDockTask(LauncherApp app, int preferredTaskId, boolean forceStop) {
+        IWorkspaceWindowControl channel = control;
+        if (channel == null) return WorkspaceWindowProtocol.NO_TASK;
+        try {
+            return channel.dismissDockTask(app.componentName, app.userId(), preferredTaskId, forceStop);
+        } catch (RemoteException | RuntimeException failure) {
+            WorkspaceDiagnostics.info("dock_dismiss", "stage=client_error type="
+                    + failure.getClass().getSimpleName());
+            return WorkspaceWindowProtocol.NO_TASK;
         }
     }
 
@@ -444,7 +512,10 @@ public final class WorkspaceTaskClient implements AutoCloseable {
     public void setNavigationActive(boolean active) {
         if (closed || navigationActive == active) return;
         navigationActive = active;
-        if (!active) desktopLaunchTickets.clear();
+        if (!active) {
+            desktopLaunchTickets.clear();
+            pendingExchange = null;
+        }
         send(remote -> remote.setNavigationActive(active));
     }
 
@@ -452,6 +523,17 @@ public final class WorkspaceTaskClient implements AutoCloseable {
         if (closed || allWindowsTouch == enabled) return;
         allWindowsTouch = enabled;
         send(remote -> remote.setAllWindowsTouch(enabled));
+    }
+
+    public void setDockPresentation(boolean enabled) {
+        if (closed || dockPresentation == enabled) return;
+        dockPresentation = enabled;
+        send(remote -> remote.setDockPresentation(enabled));
+        lastFrame.count = 0;
+    }
+
+    public void deferCanvasForPinnedResize() {
+        if (!closed && pinnedWindowSupported) send(IWorkspaceWindowControl::deferCanvasForPinnedResize);
     }
 
     public void setPreserveTaskCanvas(boolean enabled) {
@@ -479,8 +561,15 @@ public final class WorkspaceTaskClient implements AutoCloseable {
                     if (extras == null) yield channel.ownsEdgeBackGesture();
                     float x = extras.getFloat(WorkspaceWindowProtocol.EDGE_BACK_X, -1f);
                     float y = extras.getFloat(WorkspaceWindowProtocol.EDGE_BACK_Y, -1f);
-                    if (x >= 0f && y >= 0f && isInputMethodTouch(x, y)) yield false;
                     long downTime = extras.getLong(WorkspaceWindowProtocol.EDGE_BACK_DOWN_TIME, -1L);
+                    if (x >= 0f && y >= 0f) {
+                        try {
+                            yield channel.ownsEdgeBackGestureAt(x, y, downTime);
+                        } catch (RemoteException olderHook) {
+                            // An app update can precede a system_server hot reload.
+                            if (isInputMethodTouch(x, y)) yield false;
+                        }
+                    }
                     yield downTime >= 0 ? channel.holdEdgeBackGesture(downTime) : channel.ownsEdgeBackGesture();
                 }
                 case WorkspaceWindowProtocol.COMMIT_HOME -> channel.dispatchHome();
@@ -568,7 +657,8 @@ public final class WorkspaceTaskClient implements AutoCloseable {
         send(channel -> channel.setFullscreenExitTarget(-1, 0L));
     }
 
-    public void returnTasks(EmbeddedAppHost focusedHost, List<Integer> layoutOrder, Consumer<Boolean> result) {
+    public void returnTasks(EmbeddedAppHost focusedHost, List<Integer> layoutOrder, int pinnedSlot,
+                            Consumer<Boolean> result) {
         if (closed || returnRequest != 0) {
             result.accept(false);
             return;
@@ -583,7 +673,8 @@ public final class WorkspaceTaskClient implements AutoCloseable {
             WorkspaceTaskHost task = tasks[slot];
             if (task == null || task.requestId() == 0) continue;
             length = slot + 1;
-            positions[slot] = layoutOrder.indexOf(task.layoutSlot());
+            positions[slot] = task.layoutSlot() == pinnedSlot
+                    ? WorkspaceWindowProtocol.PINNED_HISTORY_POSITION : layoutOrder.indexOf(task.layoutSlot());
             requests[slot] = task.requestId();
             if (task == focusedHost) {
                 protocolSlot = slot;
@@ -669,6 +760,21 @@ public final class WorkspaceTaskClient implements AutoCloseable {
 
     public boolean supportsParkedReattachment() { return control != null && parkedReattachment; }
 
+    public boolean supportsPinnedWindow() { return control != null && pinnedWindowSupported; }
+
+    /** Resolved source width/height in the top page's orientation, or zero until the backend reports. */
+    public float pinnedContentAspectRatio() {
+        if (control == null || pinnedAspectRatio <= 0f) return 0f;
+        WorkspaceTaskHost owner = find(pinnedAspectSlot, pinnedAspectRequest);
+        return owner == null || !owner.hasTask() || owner.layoutSlot() != ownedPinnedSlot.getAsInt()
+                ? 0f : pinnedAspectRatio;
+    }
+
+    /** Main-thread listener for optional system_server aspect updates. */
+    public void setPinnedContentAspectRatioListener(Runnable listener) {
+        pinnedAspectChanged = listener;
+    }
+
     private void submitReattachments(List<Reattachment> entries) {
         int count = entries.size();
         boolean submitted = false;
@@ -702,13 +808,60 @@ public final class WorkspaceTaskClient implements AutoCloseable {
         }
     }
 
+    record ExistingTaskExchange(WorkspaceTaskHost outgoing, long outgoingRequest, Rect outgoingStart,
+                                WorkspaceTaskHost incoming, long incomingRequest, Rect incomingStart) {}
+
+    public void beginExistingTaskExchange(EmbeddedAppHost outgoingHost, EmbeddedAppHost incomingHost) {
+        pendingExchange = null;
+        if (!(outgoingHost instanceof WorkspaceTaskHost outgoing)
+                || !(incomingHost instanceof WorkspaceTaskHost incoming)
+                || !outgoing.hasTask() || !incoming.hasTask() || outgoing == incoming) return;
+        Rect outgoingFrame = new Rect(), incomingFrame = new Rect();
+        outgoing.readFrame(true, outgoingFrame);
+        incoming.readFrame(true, incomingFrame);
+        if (outgoingFrame.isEmpty() || incomingFrame.isEmpty()) return;
+        pendingExchange = new ExistingTaskExchange(outgoing, outgoing.requestId(), outgoingFrame,
+                incoming, incoming.requestId(), incomingFrame);
+    }
+
+    private void preserveExchangeCanvases(FrameSet frame) {
+        ExistingTaskExchange swap = pendingExchange;
+        if (swap == null || !frame.settled) return;
+        if (swap.outgoing().requestId() != swap.outgoingRequest() || swap.incoming().requestId() != swap.incomingRequest()
+                || swap.incoming().layoutSlot() != activeMainSlot.getAsInt()) {
+            pendingExchange = null;
+            return;
+        }
+        int outgoing = -1, incoming = -1;
+        for (int i = 0; i < frame.count; i++) {
+            if (tasks[frame.slots[i]] == swap.outgoing()) outgoing = i;
+            if (tasks[frame.slots[i]] == swap.incoming()) incoming = i;
+        }
+        if (outgoing < 0 || incoming < 0 || frame.frames[outgoing].isEmpty() || frame.frames[incoming].isEmpty()) {
+            pendingExchange = null;
+            return;
+        }
+        if (frame.frames[outgoing].equals(swap.outgoingStart())
+                && frame.frames[incoming].equals(swap.incomingStart())) return;
+        pendingExchange = null;
+        int first = outgoing, second = incoming;
+        // Binder orders this before submitting the matching settled frame. Older backends
+        // still accept the regular placement, even if they don't implement this hint.
+        send(channel -> channel.preserveCanvasForExchange(frame.slots[first], swap.outgoingRequest(),
+                frame.frames[first], frame.slots[second], swap.incomingRequest(), frame.frames[second]));
+    }
+
     private void publish(boolean settled) {
         if (closed || control == null || returnRequest != 0) return;
         int target = mainSlot.getAsInt();
         FrameSet update = nextFrame;
         update.count = 0;
         update.interactive = -1;
+        update.main = -1;
+        update.pinned = -1;
         update.settled = settled;
+        int currentMain = activeMainSlot.getAsInt();
+        int currentPin = ownedPinnedSlot.getAsInt();
         for (int slot = 0; slot < tasks.length; slot++) {
             WorkspaceTaskHost host = tasks[slot];
             if (host == null || !host.hasTask()) continue;
@@ -717,14 +870,26 @@ public final class WorkspaceTaskClient implements AutoCloseable {
             host.readFrame(settled, frame);
             update.slots[index] = slot;
             update.requests[index] = host.requestId();
-            if (host.layoutSlot() == target && !frame.isEmpty()) update.interactive = slot;
+            // Ownership survives a page switch. Only a nonempty frame can show or focus it.
+            if (host.layoutSlot() == currentPin) update.pinned = slot;
+            if (!frame.isEmpty()) {
+                if (host.layoutSlot() == target) update.interactive = slot;
+                if (currentPin >= 0 && host.layoutSlot() == currentMain) update.main = slot;
+            }
         }
         if (update.count == 0 || update.matches(lastFrame)) return;
+        preserveExchangeCanvases(update);
         int[] slots = Arrays.copyOf(update.slots, update.count);
         long[] requests = Arrays.copyOf(update.requests, update.count);
         List<Rect> frames = Arrays.asList(update.frames).subList(0, update.count);
         // The remote Binder proxy serializes the frame list before this call returns.
-        if (send(channel -> channel.place(slots, requests, frames, update.interactive, settled))) {
+        if (send(channel -> {
+            if (pinnedWindowSupported && update.pinned >= 0) {
+                channel.placeWithPinnedWindow(slots, requests, frames, update.interactive, settled, update.main, update.pinned);
+            } else {
+                channel.place(slots, requests, frames, update.interactive, settled);
+            }
+        })) {
             nextFrame = lastFrame;
             lastFrame = update;
         }
@@ -736,6 +901,8 @@ public final class WorkspaceTaskClient implements AutoCloseable {
         final Rect[] frames = new Rect[slots.length];
         int count;
         int interactive;
+        int main;
+        int pinned;
         boolean settled;
 
         FrameSet() {
@@ -743,7 +910,8 @@ public final class WorkspaceTaskClient implements AutoCloseable {
         }
 
         boolean matches(FrameSet other) {
-            if (count != other.count || interactive != other.interactive || settled != other.settled) return false;
+            if (count != other.count || interactive != other.interactive || main != other.main
+                    || pinned != other.pinned || settled != other.settled) return false;
             for (int index = 0; index < count; index++) {
                 if (slots[index] != other.slots[index] || requests[index] != other.requests[index]
                         || !frames[index].equals(other.frames[index])) return false;

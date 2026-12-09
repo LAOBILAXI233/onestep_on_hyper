@@ -23,8 +23,12 @@ public final class WorkspaceEdgeBackGesture {
                 || !(y > TOP_CLEARANCE_DP * density && y < height - BOTTOM_CLEARANCE_DP * density)) {
             return false;
         }
-        float edge = Math.min(EDGE_DP * density, width / 8f);
+        float edge = horizontalStartInset(width, density);
         return x < edge || x >= width - edge;
+    }
+
+    public static float horizontalStartInset(int width, float density) {
+        return Math.min(EDGE_DP * density, width / 8f);
     }
 
     public WorkspaceEdgeBackGesture(float x, float y, int width, float density, long time) {

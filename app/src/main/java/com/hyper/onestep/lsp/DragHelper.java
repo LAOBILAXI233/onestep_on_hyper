@@ -39,24 +39,28 @@ public final class DragHelper {
                 View.DRAG_FLAG_GLOBAL | View.DRAG_FLAG_GLOBAL_URI_READ);
     }
 
-    public static boolean dragPanelImage(View image, Uri uri, String mimeType) {
-        Context context = image.getContext();
+    public static boolean dragPanelAttachment(View source, Uri uri, String mimeType) {
+        Context context = source.getContext();
         while (context instanceof ContextWrapper wrapper && !(context instanceof MainActivity)) {
             context = wrapper.getBaseContext();
         }
-        return (context instanceof MainActivity activity && activity.beginRecentMediaDrag(image, uri, mimeType))
-                || dragImage(image, image.getContext(), uri, mimeType);
+        return (context instanceof MainActivity activity && activity.beginRecentContentDrag(source, uri, mimeType))
+                || dragUri(source, uri, mimeType);
+    }
+
+    public static boolean dragPanelFile(View source, File file, String mimeType) {
+        return dragPanelAttachment(source, fileToUri(source.getContext(), file), mimeType);
     }
 
     public static boolean dragImage(View view, Context context, File file, String mimeType) {
-        return dragUri(view, context, fileToUri(context, file), mimeType);
+        return dragUri(view, fileToUri(context, file), mimeType);
     }
 
     public static boolean dragFile(View view, Context context, File file, String mimeType) {
-        return dragUri(view, context, fileToUri(context, file), mimeType);
+        return dragUri(view, fileToUri(context, file), mimeType);
     }
 
-    private static boolean dragUri(View view, Context context, Uri uri, String mimeType) {
+    private static boolean dragUri(View view, Uri uri, String mimeType) {
         if (uri == null) {
             return false;
         }

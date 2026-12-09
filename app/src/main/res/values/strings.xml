@@ -3,16 +3,19 @@
     <string name="shortcut_diagnostics">诊断</string>
     <string name="topbar_photo">Images</string>
     <string name="topbar_file">Files</string>
-    <string name="topbar_clipboard">Clipboard</string>
+    <string name="topbar_clipboard">Transfer Station</string>
     <string name="title_photo">Recent Images</string>
     <string name="title_file">Recent Files</string>
-    <string name="title_clipboard">Recent Clipboard Text</string>
+    <string name="title_clipboard">Transfer Station</string>
     <string name="photo_empty_text">Image History Is Empty</string>
     <string name="photo_empty_hint">Recent images will appear here</string>
     <string name="file_empty_text">File History Is Empty</string>
     <string name="file_empty_hint">Recent files will appear here</string>
-    <string name="clipboard_empty_text">Clipboard Is Empty</string>
-    <string name="clipboard_empty_hint">Recently copied text and images will appear here</string>
+    <string name="clipboard_empty_text">Transfer Station is empty</string>
+    <string name="clipboard_empty_hint">Drop text, images, or files here. Recently copied items also appear here.</string>
+    <string name="transfer_station_file_copied">File copied</string>
+    <string name="transfer_station_saved">Saved to Transfer Station</string>
+    <string name="transfer_station_save_failed">Could not save to Transfer Station</string>
     <string name="clipboard_image">Image</string>
     <string name="clipboard_image_copied">Image copied</string>
     <string name="clear">Clear</string>
@@ -47,9 +50,9 @@
     <string name="open_gallery">Open Albums</string>
     <string name="title_confirm_delete_history_photo">Clearing The History Will Not Delete Media Files</string>
     <string name="title_confirm_delete_history_file">Clearing The History Will Not Delete Files</string>
-    <string name="title_confirm_delete_history_clipboard">Contents Of The Clipboard Can"'"t Be Recovered Once It Is Cleared</string>
+    <string name="title_confirm_delete_history_clipboard">Clear all items from Transfer Station?</string>
     <string name="title_confirm_delete_bookmark">Bookmarks Can"'"t Be Recovered Once Deleted.</string>
-    <string name="delete_clipboard_item">Delete clipboard item</string>
+    <string name="delete_clipboard_item">Delete this item from Transfer Station</string>
     <string name="add_wechat_hint">Once in WeChat, look at the Details page of a friend and tap the "three dot" icon at the upper right to add a shortcut for that friend to the Launcher</string>
     <string name="back_text">Back</string>
     <string name="uninstall_app_dialog_title">Notice</string>
@@ -159,4 +162,5 @@
     <string name="a11y_paste_service_label">VanStep增强</string>
     <string name="a11y_paste_service_description">把拖入槽位的文本自动粘贴到应用输入框：直接定位可编辑节点并粘贴，不模拟按键、不干扰输入法。</string>
 
+    <string name="workspace_resize_pinned">Drag to resize pinned window; tap to expand or collapse</string>
 </resources>

@@ -3,11 +3,11 @@
 
     <string name="topbar_photo">Медиа</string>
     <string name="topbar_file">Файл</string>
-    <string name="topbar_clipboard">Буфер обмена</string>
+    <string name="topbar_clipboard">Хранилище</string>
     <string name="topbar_bookmark">Избранное</string>
     <string name="title_photo">Недавние медиа</string>
     <string name="title_file">Последние файлы</string>
-    <string name="title_clipboard">Последние тексты в будере обмене</string>
+    <string name="title_clipboard">Временное хранилище</string>
     <string name="title_bookmark">Последняя закладка</string>
     <string name="add_application_shortcut">Кликать добавить ярлык приложения</string>
     <string name="add_contact_dingding">Контакт Dingding</string>
@@ -17,7 +17,7 @@
     <string name="open_gallery">Открыть альбом</string>
     <string name="title_confirm_delete_history_photo">Очистка истории не удалит медиафайлы</string>
     <string name="title_confirm_delete_history_file">Очистка истории не будет удалить архив</string>
-    <string name="title_confirm_delete_history_clipboard">Очистка буфера обмены не восстановима</string>
+    <string name="title_confirm_delete_history_clipboard">Удалить всё из временного хранилища?</string>
     <string name="title_confirm_delete_bookmark">Удаленные избранные не восстановимы</string>
     <string name="clear">Очистить</string>
     <string name="add_wechat_hint">Входив в Wechat, на странице детали друзьей кликать чтобы "добавить друга домой"</string>
@@ -32,8 +32,11 @@
     <string name="photo_empty_hint">Недавние изображения и видео появятся здесь</string>
     <string name="file_empty_text">История архива пустая</string>
     <string name="file_empty_hint">Последний архив появится здесь</string>
-    <string name="clipboard_empty_text">Буфер обмена пустой</string>
-    <string name="clipboard_empty_hint">Последний текст появится здесь</string>
+    <string name="clipboard_empty_text">Временное хранилище пусто</string>
+    <string name="clipboard_empty_hint">Перетащите сюда извлечённый текст или изображения. Здесь также видны недавно скопированные элементы.</string>
+    <string name="transfer_station_saved">Сохранено во временном хранилище</string>
+    <string name="transfer_station_save_failed">Не удалось сохранить во временном хранилище</string>
+    <string name="delete_clipboard_item">Удалить этот элемент из временного хранилища</string>
 
     <!-- pending event -->
     <string name="pending_ongoing">Загружается</string>

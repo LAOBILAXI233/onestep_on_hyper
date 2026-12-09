@@ -17,6 +17,7 @@ import android.view.MotionEvent;
 import android.view.OrientationEventListener;
 import android.view.SurfaceControl;
 
+import com.hyper.onestep.feature.embedding.WorkspaceTaskFrame;
 import com.hyper.onestep.feature.embedding.DeviceOrientationMapper;
 import com.hyper.onestep.feature.logging.WorkspaceDiagnostics;
 import com.hyper.onestep.feature.tasks.IWorkspaceRecentsCallback;
@@ -43,6 +44,7 @@ import static com.hyper.onestep.hook.WorkspaceSystemTaskEngine.TAG;
 final class WorkspaceNativeSession {
     private static final long LAUNCH_TIMEOUT_MS = 6_000;
     private static final long LAUNCH_CONFIRMATION_TIMEOUT_MS = 60_000;
+    private static final long[] FOCUS_RETRY_DELAYS_MS = {120L, 200L, 360L, 600L};
     private static final int MAX_PENDING_LAUNCHES = WorkspaceWindowProtocol.MAX_TASKS * 2;
     private final ClassLoader loader;
     private final Handler main;
@@ -54,6 +56,7 @@ final class WorkspaceNativeSession {
     private final IWorkspaceWindowClient client;
     private final Consumer<WorkspaceNativeSession> onClosed;
     private final boolean supportsWindowIme;
+    private final boolean supportsPinnedWindow;
     private final Slot[] slots = new Slot[WorkspaceWindowProtocol.MAX_TASKS];
     private final long[] latest = new long[slots.length];
     private final List<Slot> pending = new ArrayList<>(slots.length);
@@ -69,7 +72,14 @@ final class WorkspaceNativeSession {
     private final BitSet movedSlots = new BitSet(slots.length);
     private WorkspaceBackDispatcher back;
     private Slot interactive;
+    private Slot pinnedWindow;
+    private Slot pinnedMain;
+    private Slot pendingPinAdmission;
+    private boolean pinnedAspectCallbackUnavailable;
+    private boolean deferringCanvasForPinnedResize;
+    private final Runnable finishPinnedResize = this::finishPinnedResize;
     private long focusGeneration;
+    private long lastGeometryDiagnosticAt;
     private Slot animationForeground;
     private WorkspacePlatformTasks.Task fullscreenExitTask;
     private ReturnRequest returning;
@@ -81,6 +91,7 @@ final class WorkspaceNativeSession {
     private boolean animating;
     private boolean placementVisibilityChanged;
     private boolean preserveTaskCanvas;
+    private boolean dockPresentation;
     private boolean canvasPolicyChanged;
     private boolean navigationActive;
     private boolean allWindowsTouch;
@@ -94,11 +105,13 @@ final class WorkspaceNativeSession {
     WorkspaceNativeSession(ClassLoader loader, Handler main, WorkspacePlatformTasks platform,
                            OneStepGlobalGestureHook gesture, int host, int uid,
                            IWorkspaceWindowClient client, Map<Integer, ReturnedTask> returnedTasks,
-                           Consumer<WorkspaceNativeSession> onClosed, boolean observesImeSurfaces)
+                           Consumer<WorkspaceNativeSession> onClosed, boolean observesImeSurfaces,
+                           boolean hasTaskInputHooks)
             throws ReflectiveOperationException {
         this.loader = loader;
         this.main = main;
         this.platform = platform;
+        supportsPinnedWindow = hasTaskInputHooks && platform.supportsWorkspaceInputCrop();
         this.gesture = gesture;
         this.host = host;
         this.uid = uid;
@@ -591,13 +604,14 @@ final class WorkspaceNativeSession {
                     : homeRecents == null ? null : homeRecents.desktop;
             Object focused = platform.focusedTask();
             if (focused != null) {
+                if (platform.isNativeFreeformTask(focused) && platform.isWorkspaceHostVisible(host)) return true;
                 if (platform.isSharePanelFocused() && platform.isWorkspaceTask(focused, host, nativeTasks())) {
                     return true;
                 }
                 for (Slot slot : slots) {
                     if (slot == null || slot.cancelled || slot.confirmationActivity == null) continue;
                     if (focused == platform.activityTask(slot.confirmationActivity)
-                            || focused == slot.reusedContainer
+                            || focused == slot.launchedContainer
                             || (slot.task != null && focused == slot.task.container())) return true;
                 }
             }
@@ -712,6 +726,15 @@ final class WorkspaceNativeSession {
         }
     }
 
+    void releaseNativeFreeformFrames(Set<Object> participants, SurfaceControl.Transaction transaction) {
+        for (Slot slot : slots) {
+            if (slot != null && slot.task != null && containsTask(participants, slot.task)
+                    && platform.isNativeFreeformTask(slot.task.container())) {
+                platform.releaseNativeFreeform(slot.task, transaction);
+            }
+        }
+    }
+
     boolean ownsTransitionParticipant(Set<Object> participants) {
         if (participants.isEmpty()) return false;
         for (Slot slot : slots) {
@@ -775,7 +798,7 @@ final class WorkspaceNativeSession {
             }
             for (Slot slot : slots) {
                 if (slot != null && slot.task != null && !slot.releasing && slot.task.container() == task) {
-                    return platform.inputCrop(slot.task);
+                    return platform.isNativeFreeformTask(task) ? null : platform.inputCrop(slot.task);
                 }
             }
             DesktopLaunch launch = stagedDesktopLaunch(task);
@@ -792,12 +815,18 @@ final class WorkspaceNativeSession {
             for (Slot slot : slots) {
                 if (slot != null && slot.task != null && !slot.releasing
                         && slot.task.container() == task) {
-                    return blocked || showingOverview || (!allWindowsTouch && slot != interactive)
-                            || slot.frame.isEmpty();
+                    return !platform.isNativeFreeformTask(task)
+                            && (blocked || showingOverview || !acceptsDirectTouch(slot) || slot.frame.isEmpty()
+                                || platform.isHoldingWorkspaceLeashFrame(slot.task));
                 }
             }
             return stagedDesktopLaunch(task) != null;
         }
+    }
+
+    private boolean acceptsDirectTouch(Slot slot) {
+        return WorkspacePinnedInputPolicy.acceptsDirectTouch(allWindowsTouch, slot == interactive,
+                isVisibleTask(pinnedWindow), slot == pinnedWindow || slot == pinnedMain);
     }
 
     void updateInputSinkCrop(Object task, Object handle) {
@@ -961,7 +990,7 @@ final class WorkspaceNativeSession {
             for (Slot slot : slots) {
                 if (slot != interactive && isVisibleTask(slot) && slot.task.container() == task) {
                     if (!isForeground()) return false;
-                    if (allWindowsTouch) {
+                    if (acceptsDirectTouch(slot)) {
                         schedulePoll(0L);
                         return false;
                     }
@@ -977,7 +1006,7 @@ final class WorkspaceNativeSession {
         synchronized (platform.lock) {
             if (allWindowsTouch || closed || closing || returning != null || animating) return null;
             for (Slot slot : slots) {
-                if (slot == interactive || !isVisibleTask(slot)) continue;
+                if (!isVisibleTask(slot) || acceptsDirectTouch(slot)) continue;
                 if (overview != null && overview.showing && overview.desktopSlot == slot) continue;
                 if (x >= slot.frame.left && x < slot.frame.right && y >= slot.frame.top && y < slot.frame.bottom
                         && isForeground()
@@ -999,6 +1028,16 @@ final class WorkspaceNativeSession {
         return navigationActive && returning == null && ownsContentSurface();
     }
 
+    boolean moveWindowCovers(float x, float y) {
+        return navigationActive && !closed && !closing && platform.moveWindowCovers(host, x, y);
+    }
+
+    boolean pinnedContentCovers(float x, float y) {
+        return navigationActive && !animating && returning == null && overview == null && homeRecents == null
+                && isVisibleTask(pinnedWindow) && platform.frameContains(pinnedWindow.task, pinnedWindow.frame, x, y)
+                && ownsContentSurface();
+    }
+
     WorkspaceContentCapture.Target contentAt(float x, float y, int currentUser)
             throws ReflectiveOperationException {
         if (!navigationActive || closed || closing || returning != null || animating || overview != null
@@ -1006,7 +1045,9 @@ final class WorkspaceNativeSession {
         Object hit = platform.touchableWindowAt(x, y);
         Object task = hit == null ? null : platform.windowActivityTask(hit);
         if (hit != null && task == null) return null;
-        Slot focus = allWindowsTouch && task != null ? visibleSlotForTask(task) : interactive;
+        Slot focus = task != null && (allWindowsTouch || isVisibleTask(pinnedWindow))
+                ? visibleSlotForTask(task) : interactive;
+        if (focus != null && !acceptsDirectTouch(focus)) return null;
         if (isVisibleTask(focus) && platform.frameContains(focus.task, focus.frame, x, y)) {
             return platform.slotContent(focus.task, focus.frame, x, y, currentUser);
         }
@@ -1041,6 +1082,9 @@ final class WorkspaceNativeSession {
         }
         Slot slot = new Slot(index, request, task.canvas());
         slot.task = task;
+        // Keep the existing foreground buffer/canvas through the entry animation.
+        // A deferred configuration dispatch must not compete with the first settled frame.
+        slot.entryCanvasUntil = SystemClock.uptimeMillis() + 380L;
         slots[index] = slot;
         try {
             platform.present(task);
@@ -1054,6 +1098,7 @@ final class WorkspaceNativeSession {
         }
         returnedTasks.remove(taskId);
         report(index, request, task, null);
+        main.postAtTime(() -> finishEntryCanvas(slot), slot.entryCanvasUntil);
         schedulePoll(350L);
         Log.i(TAG, "Adopted original task #" + taskId + ", home=" + task.home() + ", canvas=" + task.canvas());
     }
@@ -1211,7 +1256,7 @@ final class WorkspaceNativeSession {
             // Most starts have a task by the time the PendingIntent returns. Stage it before
             // WindowManager publishes the first layout and retry for asynchronous starts.
             schedulePoll(0L);
-            if (resolvePending()) applySurfaces();
+            if (resolvePending(null)) applySurfaces();
         } finally {
             platform.continueWindowLayout();
         }
@@ -1235,14 +1280,6 @@ final class WorkspaceNativeSession {
             if (slot.cookie == cookie && !slot.cancelled && slots[slot.index] == slot) return slot;
         }
         return null;
-    }
-
-    void recordReusedLaunch(IBinder cookie, Object activity, Object target) {
-        Slot slot = pendingLaunch(cookie);
-        if (slot == null) return;
-        // Deliver-to-top paths can return without setting the launch cookie on the old activity.
-        Object container = platform.activityTask(activity);
-        slot.reusedContainer = container == null ? target : container;
     }
 
     boolean recordLaunchConfirmation(IBinder cookie, Object activity, Intent launch) {
@@ -1278,16 +1315,44 @@ final class WorkspaceNativeSession {
         int chosenUser = platform.requestedActivityUser(requestedActivity, launch, slot.launchComponent);
         if (chosenUser < 0 || (chosenUser != slot.launchUser && !slot.choosesProfile)) return false;
         slot.launchUser = chosenUser;
-        recordReusedLaunch(cookie, activity, target);
         slot.expiresAt = SystemClock.uptimeMillis() + LAUNCH_TIMEOUT_MS;
-        if (resolvePending()) applySurfaces();
-        if (slot.task == null) {
-            schedulePoll(0L);
-            return false;
+        boolean placed = stageOwnedLaunch(slot, activity, target);
+        if (slot.task != null) {
+            WorkspaceDiagnostics.info("confirmed_launch", "host=" + host + " slot=" + slot.index
+                    + " task=" + slot.task.id() + " user=" + chosenUser);
         }
-        WorkspaceDiagnostics.info("confirmed_launch", "host=" + host + " slot=" + slot.index
-                + " task=" + slot.task.id() + " user=" + chosenUser);
-        return true;
+        return placed;
+    }
+
+    boolean stageRequestedLaunch(IBinder cookie, Object activity, Object target,
+                                 Object requestedActivity, Intent launch) throws ReflectiveOperationException {
+        Slot slot = pendingLaunch(cookie);
+        if (!isRequestedLaunchTarget(slot, requestedActivity, launch)) return false;
+        return stageOwnedLaunch(slot, activity, target);
+    }
+
+    boolean isRequestedLaunchTarget(IBinder cookie, Object activity, Intent launch) {
+        return isRequestedLaunchTarget(pendingLaunch(cookie), activity, launch);
+    }
+
+    private boolean isRequestedLaunchTarget(Slot slot, Object activity, Intent launch) {
+        return slot != null && platform.requestedActivityUser(activity, launch, slot.launchComponent) == slot.launchUser;
+    }
+
+    private boolean stageOwnedLaunch(Slot slot, Object activity, Object target) throws ReflectiveOperationException {
+        // A reused activity can return before WindowManager copies the launch cookie.
+        Object container = platform.activityTask(activity);
+        slot.launchedContainer = container == null ? target : container;
+        if (resolvePending(slot)) {
+            if (!animating) adaptSlotCanvas(slot);
+            applySlotFrame(platform.syncTransaction(slot.task.surfaceContainer()), slot);
+            platform.scheduleAnimation(slot.task);
+            return true;
+        }
+        if (slot.launchedContainer != null && (visibleSlotForTask(slot.launchedContainer) != null
+                || stagedDesktopLaunch(slot.launchedContainer) != null)) return true;
+        schedulePoll(0L);
+        return false;
     }
 
     private void attachHome(int index, long request, ComponentName component, Rect frame)
@@ -1325,11 +1390,14 @@ final class WorkspaceNativeSession {
                 && frame.right <= 16_384 && frame.bottom <= 16_384;
     }
 
-    private void place(int[] indexes, long[] requests, List<Rect> frames, int focus, boolean settled)
+    private void place(int[] indexes, long[] requests, List<Rect> frames, int focus, boolean settled,
+                       int mainIndex, int pinnedIndex)
             throws ReflectiveOperationException {
         if (closing || returning != null || indexes == null || requests == null || frames == null
                 || indexes.length == 0 || indexes.length > slots.length || requests.length != indexes.length
-                || frames.size() != indexes.length || focus < -1 || focus >= slots.length) return;
+                || frames.size() != indexes.length || focus < -1 || focus >= slots.length
+                || mainIndex < -1 || mainIndex >= slots.length || pinnedIndex < -1 || pinnedIndex >= slots.length
+                || (pinnedIndex >= 0 && (!supportsPinnedWindow || mainIndex == pinnedIndex))) return;
         for (int i = 0; i < indexes.length; i++) {
             int index = indexes[i];
             Rect frame = frames.get(i);
@@ -1343,9 +1411,13 @@ final class WorkspaceNativeSession {
         movedSlots.clear();
         boolean acceptedPlacement = false;
         Slot requestedFocus = null;
+        Slot requestedMain = null;
+        Slot requestedPin = null;
         for (int i = 0; i < indexes.length; i++) {
             Slot slot = match(indexes[i], requests[i]);
             if (indexes[i] == focus) requestedFocus = slot;
+            if (indexes[i] == mainIndex) requestedMain = slot;
+            if (indexes[i] == pinnedIndex) requestedPin = slot;
             Rect next = placement[indexes[i]];
             placement[indexes[i]] = null;
             acceptedPlacement |= slot != null;
@@ -1356,14 +1428,38 @@ final class WorkspaceNativeSession {
             }
         }
         if (!acceptedPlacement) return;
+        Slot previousPin = pinnedWindow;
+        Slot previousMain = pinnedMain;
+        if (pinnedIndex < 0) {
+            pinnedWindow = null;
+            pinnedMain = null;
+        } else if (requestedPin != null) {
+            // A parked frame keeps the original task. It only loses presentation and input.
+            pinnedWindow = requestedPin.task != null && !requestedPin.task.home() && !requestedPin.releasing
+                    && platform.isAttached(requestedPin.task)
+                    && !platform.isNativeFreeformTask(requestedPin.task.container()) ? requestedPin : null;
+            pinnedMain = pinnedWindow != null && isVisibleTask(requestedMain) ? requestedMain : null;
+        }
+        boolean pinnedRolesChanged = previousPin != pinnedWindow || previousMain != pinnedMain;
+        if (previousPin != pinnedWindow) {
+            pendingPinAdmission = pinnedWindow;
+            if (pinnedWindow != null) pinnedWindow.lastPublishedPinnedAspect = 0f;
+        }
         Slot next = focus < 0 ? null : requestedFocus != null ? requestedFocus : interactive;
         if (!isVisibleTask(next)) next = null;
+        if (pinnedWindow != null && pendingPinAdmission == pinnedWindow && isVisibleTask(pinnedWindow)) {
+            // Moving the prior main task up is not a tap on the upper task. Prefer the new
+            // main only on admission; thereafter a deliberate tap can focus either task.
+            if (next == pinnedWindow && isVisibleTask(pinnedMain)
+                    && platform.isWorkspaceFocused(host, nativeTasks())) next = pinnedMain;
+            if (settled) pendingPinAdmission = null;
+        }
         boolean wasAnimating = animating;
         animating = !settled;
         if (!settled) {
             Slot previous = animationForeground;
             animationForeground = next;
-            if (!wasAnimating) {
+            if (!wasAnimating || pinnedRolesChanged) {
                 applySurfaces();
                 platform.refreshWorkspaceInput();
             } else {
@@ -1382,7 +1478,7 @@ final class WorkspaceNativeSession {
         boolean visibilityChanged = placementVisibilityChanged;
         placementVisibilityChanged = false;
         if (movedSlots.isEmpty() && next == interactive && !wasAnimating && !visibilityChanged
-                && !canvasPolicyChanged) return;
+                && !canvasPolicyChanged && !pinnedRolesChanged) return;
         long settledGeneration = ++focusGeneration;
         boolean changedFocus = next != interactive;
         canvasPolicyChanged = false;
@@ -1419,7 +1515,7 @@ final class WorkspaceNativeSession {
                 WorkspaceDiagnostics.info("workspace_focus", "host=" + host + " task=" + next.task.id()
                         + " confirmed=" + confirmed);
             }
-            if (!confirmed) repairSettledFocus(next, settledGeneration);
+            if (!confirmed) repairSettledFocus(next, settledGeneration, 0);
         }
         StringBuilder message = new StringBuilder("Settled native slots, host #").append(host);
         for (Slot slot : slots) {
@@ -1428,10 +1524,30 @@ final class WorkspaceNativeSession {
             }
         }
         if (interactive != null) message.append(" focus #").append(interactive.task.id());
-        Log.i(TAG, message.toString());
+        Log.d(TAG, message.toString());
+        if (!deferringCanvasForPinnedResize) {
+            logPlacement(changedFocus || wasAnimating || visibilityChanged || pinnedRolesChanged, "settled");
+        }
     }
 
-    private void repairSettledFocus(Slot expected, long generation) {
+    private void logPlacement(boolean force, String phase) {
+        long now = SystemClock.uptimeMillis();
+        if (!force && now - lastGeometryDiagnosticAt < 250L) return;
+        lastGeometryDiagnosticAt = now;
+        StringBuilder frameMap = new StringBuilder();
+        for (Slot slot : slots) {
+            if (slot == null || slot.task == null || slot.releasing) continue;
+            if (frameMap.length() > 0) frameMap.append(';');
+            frameMap.append(slot.index).append('/').append(slot.request).append('/').append(slot.task.id())
+                    .append('@').append(slot.frame.toShortString());
+        }
+        WorkspaceDiagnostics.info("workspace_layout", "stage=" + phase + " host=" + host
+                + " generation=" + focusGeneration + " focus=" + (interactive == null ? -1 : interactive.index)
+                + " pin=" + (pinnedWindow == null ? -1 : pinnedWindow.index)
+                + " policy=" + (preserveTaskCanvas ? "native_canvas" : "fit_canvas") + " slots=" + frameMap);
+    }
+
+    private void repairSettledFocus(Slot expected, long generation, int attempt) {
         // An app can temporarily lack a focusable window while WM applies its resized canvas.
         main.postDelayed(() -> {
             synchronized (platform.lock) {
@@ -1441,22 +1557,30 @@ final class WorkspaceNativeSession {
                             || animating || overview != null || homeRecents != null || interactive != expected
                             || !isVisibleTask(expected) || platform.isTextPanelFocused()
                             || platform.isSharePanelFocused()
-                            || confirmedInputFocus() == expected
+                            || platform.isWorkspaceMoveWindowOpen(host)
                             || !platform.isWorkspaceFocused(host, nativeTasks())) return;
-                    platform.focus(expected.task);
+                    if (confirmedInputFocus() != expected) {
+                        platform.focus(expected.task);
+                        platform.resumeVisibleActivities();
+                    }
                     platform.refreshWorkspaceInput();
                     platform.scheduleWindowImePlacement();
+                    boolean confirmed = confirmedInputFocus() == expected;
                     WorkspaceDiagnostics.info("workspace_focus", "host=" + host + " task=" + expected.task.id()
-                            + " confirmed=" + (confirmedInputFocus() == expected));
+                            + " confirmed=" + confirmed + " attempt=" + (attempt + 1));
+                    if (!confirmed && attempt + 1 < FOCUS_RETRY_DELAYS_MS.length) {
+                        repairSettledFocus(expected, generation, attempt + 1);
+                    }
                 } catch (RuntimeException failure) {
                     Log.w(TAG, "Cannot reconcile settled workspace focus", failure);
                 }
             }
-        }, 120L);
+        }, FOCUS_RETRY_DELAYS_MS[attempt]);
     }
 
     private int surfaceLayer(Slot slot) {
         if (overview != null && overview.showing && overview.desktopSlot == slot) return slots.length + 2;
+        if (slot == pinnedWindow) return slots.length + 1;
         if (allWindowsTouch && !animating) return slot.index + 1;
         Slot foreground = animating ? animationForeground : interactive;
         return slot == foreground ? slots.length + 1 : slot.index + 1;
@@ -1470,17 +1594,107 @@ final class WorkspaceNativeSession {
     }
 
     private void applySlotFrame(SurfaceControl.Transaction transaction, Slot slot) {
+        if (platform.isNativeFreeformTask(slot.task.container())) {
+            platform.releaseNativeFreeform(slot.task, transaction);
+            return;
+        }
         Rect frame = platform.isAttached(slot.task) ? presentationFrame(slot) : null;
-        platform.applyFrame(transaction, slot.task, frame, surfaceLayer(slot), slot.task == fullscreenExitTask);
+        platform.applyFrame(transaction, slot.task, frame, surfaceLayer(slot), slot.task == fullscreenExitTask,
+                slot == pinnedWindow, slot.task != fullscreenExitTask && holdLaunchFrame(slot), dockPresentation);
+        if (slot == pinnedWindow && frame != null && !frame.isEmpty()) publishPinnedContentAspect(slot);
+    }
+
+    private void publishPinnedContentAspect(Slot slot) {
+        if (pinnedAspectCallbackUnavailable || closed || closing || !navigationActive) return;
+        float ratio = platform.pinnedContentAspectRatio(slot.task);
+        float previous = slot.lastPublishedPinnedAspect;
+        if (!(ratio > 0f) || !Float.isFinite(ratio) || (previous > 0f && (ratio > 1f) == (previous > 1f)
+                && Math.abs(ratio - previous) <= previous * .01f)) return;
+        try {
+            client.onPinnedContentAspectRatio(control, slot.index, slot.request, ratio);
+            slot.lastPublishedPinnedAspect = ratio;
+        } catch (RemoteException | RuntimeException unavailable) {
+            // Optional callback; an older client can still use the existing pin command.
+            pinnedAspectCallbackUnavailable = true;
+        }
+    }
+
+    private boolean holdLaunchFrame(Slot slot) {
+        if (slot.launchReveal == null) return false;
+        WorkspaceLaunchReveal.Readiness readiness = platform.launchWindowReadiness(slot.task);
+        boolean waiting = slot.launchReveal.hold(readiness, SystemClock.uptimeMillis());
+        String stage = waiting ? "await_draw" : readiness == WorkspaceLaunchReveal.Readiness.WAITING
+                ? "watchdog" : readiness == WorkspaceLaunchReveal.Readiness.DRAWN ? "first_draw" : "unobservable";
+        if (!stage.equals(slot.lastLaunchDiagnostic)) {
+            slot.lastLaunchDiagnostic = stage;
+            WorkspaceDiagnostics.info("task_reveal", "stage=" + stage + " host=" + host
+                    + " slot=" + slot.index + " request=" + slot.request + " task=" + slot.task.id());
+        }
+        return waiting;
+    }
+
+    private void finishEntryCanvas(Slot slot) {
+        synchronized (platform.lock) {
+            if (slots[slot.index] != slot || !navigationActive || closed || closing
+                    || returning != null || animating || !isVisibleTask(slot)) return;
+            try {
+                BitSet onlyEntryTask = new BitSet(slots.length);
+                onlyEntryTask.set(slot.index);
+                applySurfaces(onlyEntryTask);
+                WorkspaceDiagnostics.info("workspace_entry", "stage=entry_canvas_settled task=" + slot.task.id());
+            } catch (RuntimeException failure) {
+                Log.w(TAG, "Could not settle entry canvas", failure);
+                schedulePoll(0L);
+            }
+        }
     }
 
     private void adaptSlotCanvas(Slot slot) {
-        if (slot.task != fullscreenExitTask) adaptPresentationCanvas(slot.task, presentationFrame(slot));
+        if (slot != pinnedWindow && slot.entryCanvasUntil > SystemClock.uptimeMillis()) return;
+        if (slot.task != fullscreenExitTask) {
+            Rect frame = presentationFrame(slot);
+            if (slot != pinnedWindow && slot.exchangeTarget != null) {
+                if (slot.exchangeTarget.equals(frame)) {
+                    slot.exchangeStart = null;
+                    return;
+                }
+                if (slot.exchangeStart != null && slot.exchangeStart.equals(frame)) return;
+                slot.exchangeStart = null;
+                slot.exchangeTarget = null;
+            }
+            adaptPresentationCanvas(slot.task, frame, slot == pinnedWindow);
+        }
     }
 
-    private void adaptPresentationCanvas(WorkspacePlatformTasks.Task task, Rect frame) {
-        if (preserveTaskCanvas) platform.restoreCanvas(task);
-        else platform.adaptCanvas(task, frame);
+    private void finishPinnedResize() {
+        synchronized (platform.lock) {
+            deferringCanvasForPinnedResize = false;
+            if (closed || closing || !navigationActive || returning != null || animating) return;
+            try {
+                platform.deferWindowLayout();
+                try {
+                    applySurfaces();
+                    platform.refreshWorkspaceInput();
+                    Log.i(TAG, "Settled app canvases after pinned resize for host #" + host);
+                    logPlacement(true, "pin_resize_finished");
+                } finally {
+                    platform.continueWindowLayout();
+                }
+            } catch (RuntimeException failure) {
+                Log.w(TAG, "Cannot settle app canvases after pinned resize", failure);
+                schedulePoll(0L);
+            }
+        }
+    }
+
+    private void adaptPresentationCanvas(WorkspacePlatformTasks.Task task, Rect frame, boolean pinned) {
+        // Keep dragging live, but reflow application content only after the strip settles.
+        if (!pinned && deferringCanvasForPinnedResize) return;
+        if (WorkspaceTaskFrame.preservesNativeCanvas(preserveTaskCanvas, pinned)) {
+            platform.restoreCanvas(task);
+        } else {
+            platform.adaptCanvas(task, frame);
+        }
     }
 
     private void setFullscreenExitTarget(Slot slot) {
@@ -1517,7 +1731,9 @@ final class WorkspaceNativeSession {
                 if (!animating) platform.scheduleAnimation(slot.task);
             }
             if (overview != null && overview.showing && overview.desktopSlot == null) {
-                if (platform.isAttached(overview.task)) adaptPresentationCanvas(overview.task, overview.origin.frame);
+                if (platform.isAttached(overview.task)) {
+                    adaptPresentationCanvas(overview.task, overview.origin.frame, false);
+                }
                 applyTemporaryOverviewFrame(transaction);
                 platform.scheduleAnimation(overview.task);
             }
@@ -1532,7 +1748,9 @@ final class WorkspaceNativeSession {
         slot.releasing = true;
         try {
             if (slot.task != null) {
-                if (dismiss && !slot.task.home()) platform.dismiss(slot.task);
+                if (platform.isNativeFreeformTask(slot.task.container())) {
+                    platform.releaseNativeFreeform(slot.task, platform.syncTransaction(slot.task.surfaceContainer()));
+                } else if (dismiss && !slot.task.home()) platform.dismiss(slot.task);
                 else {
                     platform.restore(List.of(slot.task), null);
                     Log.i(TAG, "Returned workspace task #" + slot.task.id() + " to background");
@@ -1543,6 +1761,13 @@ final class WorkspaceNativeSession {
         }
         platform.forgetFrame(slot.task);
         if (interactive == slot) interactive = null;
+        if (pinnedWindow == slot) {
+            pinnedWindow = null;
+            pinnedMain = null;
+            pendingPinAdmission = null;
+        } else if (pinnedMain == slot) {
+            pinnedMain = null;
+        }
         slots[index] = null;
         slot.cancelled = true;
         platform.refreshWorkspaceInput();
@@ -1567,7 +1792,7 @@ final class WorkspaceNativeSession {
 
     private static boolean isWaitingForLaunchConfirmation(Slot slot) {
         // The system owns the prompt. No app surface has been adopted in this slot yet.
-        return slot.confirmationActivity != null && slot.reusedContainer == null && slot.task == null;
+        return slot.confirmationActivity != null && slot.launchedContainer == null && slot.task == null;
     }
 
     private void finishReturn() {
@@ -1639,6 +1864,9 @@ final class WorkspaceNativeSession {
         if (!tasks.isEmpty()) Log.i(TAG, "Returned workspace tasks, count=" + tasks.size()
                 + ", foreground=" + (focus == null ? "unchanged" : "#" + focus.id()));
         interactive = null;
+        pinnedWindow = null;
+        pinnedMain = null;
+        pendingPinAdmission = null;
         animationForeground = null;
         fullscreenExitTask = null;
         animating = false;
@@ -1718,9 +1946,16 @@ final class WorkspaceNativeSession {
                     finishOverview();
                 }
                 if (returning == null) expireDesktopLaunches(SystemClock.uptimeMillis());
-                boolean appeared = resolvePending();
+                boolean appeared = resolvePending(null);
+                for (Slot slot : slots) {
+                    if (slot == null || slot.task == null || slot.launchReveal == null) continue;
+                    if (!holdLaunchFrame(slot)) {
+                        slot.launchReveal = null;
+                        appeared = true;
+                    }
+                }
                 if (appeared) applySurfaces();
-                if (allWindowsTouch) syncDirectFocus(platform.focusedTask());
+                if (allWindowsTouch || isVisibleTask(pinnedWindow)) syncDirectFocus(platform.focusedTask());
                 for (Slot slot : slots.clone()) {
                     if (slot == null || slot.task == null) continue;
                     if (!platform.isAttached(slot.task)) {
@@ -1737,7 +1972,9 @@ final class WorkspaceNativeSession {
             } catch (ReflectiveOperationException | RuntimeException failure) {
                 Log.w(TAG, "Cannot reconcile workspace task lifecycle", failure);
             }
-            if (!pending.isEmpty()) schedulePoll(80L);
+            if (java.util.Arrays.stream(slots).anyMatch(slot -> slot != null && slot.launchReveal != null)) {
+                schedulePoll(32L);
+            } else if (!pending.isEmpty()) schedulePoll(80L);
             else if (!nativeTasks().isEmpty() || closing || returning != null) schedulePoll(350L);
         }
     }
@@ -1751,11 +1988,14 @@ final class WorkspaceNativeSession {
     }
 
     private void syncDirectFocus(Object task) {
-        if (!allWindowsTouch || !navigationActive || closed || closing || returning != null
+        if ((!allWindowsTouch && !isVisibleTask(pinnedWindow)) || !navigationActive || closed || closing || returning != null
                 || animating || overview != null || homeRecents != null) return;
         Slot next = visibleSlotForTask(task);
-        if (next == null || next == interactive) return;
+        if (next == null || next == interactive || !acceptsDirectTouch(next)) return;
+        if (!allWindowsTouch && confirmedInputFocus() != next) return;
         interactive = next;
+        focusGeneration++;
+        if (pinnedWindow != null) platform.scheduleWindowImePlacement();
         try {
             client.onDirectFocusChanged(control, next.index, next.request);
         } catch (RemoteException failure) {
@@ -1788,13 +2028,14 @@ final class WorkspaceNativeSession {
         report(slot.index, slot.request, null, null);
     }
 
-    private boolean resolvePending() throws ReflectiveOperationException {
+    private boolean resolvePending(Slot requested) throws ReflectiveOperationException {
         boolean appeared = false;
         for (int i = pending.size() - 1; i >= 0; i--) {
             Slot slot = pending.get(i);
+            if (requested != null && slot != requested) continue;
             WorkspacePlatformTasks.Task task = platform.findLaunched(slot.cookie, slot.launchComponent, slot.launchUser, host);
-            if (task == null && slot.reusedContainer != null) {
-                task = platform.adoptRequestedLaunch(slot.reusedContainer, slot.launchComponent, slot.launchUser, host);
+            if (task == null && slot.launchedContainer != null) {
+                task = platform.adoptRequestedLaunch(slot.launchedContainer, slot.launchComponent, slot.launchUser, host);
             }
             if (task == null && SystemClock.uptimeMillis() < slot.expiresAt) continue;
             Slot owner = task == null ? null : boundSlot(task);
@@ -1817,8 +2058,12 @@ final class WorkspaceNativeSession {
                 }
             } else {
                 slot.task = task;
+                slot.launchReveal = new WorkspaceLaunchReveal(SystemClock.uptimeMillis());
                 try {
-                    platform.present(task);
+                    // Write the slot presentation into WM's transaction before refreshing visibility.
+                    boolean visibilityChanged = platform.stagePresentation(task);
+                    applySlotFrame(platform.syncTransaction(task.surfaceContainer()), slot);
+                    if (visibilityChanged) platform.refreshActivityVisibility();
                 } catch (RuntimeException failure) {
                     release(slot.index, slot.request, false);
                     pending.remove(i);
@@ -1828,8 +2073,7 @@ final class WorkspaceNativeSession {
                 }
                 appeared = true;
                 returnedTasks.remove(task.id());
-                Log.i(TAG, (slot.reusedContainer == null ? "Bound native task #" : "Reused native task #")
-                        + task.id() + " in slot " + slot.index
+                Log.i(TAG, "Bound native task #" + task.id() + " in slot " + slot.index
                         + ", canvas=" + task.canvas() + ", frame=" + slot.frame);
                 if (slot.choosesProfile) {
                     try {
@@ -1856,6 +2100,14 @@ final class WorkspaceNativeSession {
 
     private void dispatchBack() throws ReflectiveOperationException {
         if (!navigationActive || closing || returning != null) return;
+        if (platform.isWorkspaceMoveWindowOpen(host)) {
+            try {
+                client.onEdgeBack(control);
+            } catch (RemoteException failure) {
+                post(this::onClientDied);
+            }
+            return;
+        }
         if (overview != null) {
             finishOverview();
             return;
@@ -1893,6 +2145,9 @@ final class WorkspaceNativeSession {
     }
 
     private void report(int slot, long request, WorkspacePlatformTasks.Task task, String error) {
+        WorkspaceDiagnostics.info("task_binding", "host=" + host + " slot=" + slot + " request=" + request
+                + " task=" + (task == null ? WorkspaceWindowProtocol.NO_TASK : task.id())
+                + " result=" + (error != null ? "rejected" : task == null ? "cleared" : "bound"));
         try {
             client.onTaskState(slot, request, task == null ? WorkspaceWindowProtocol.NO_TASK : task.id(), error);
         } catch (RemoteException failure) {
@@ -1988,6 +2243,11 @@ final class WorkspaceNativeSession {
                         if (slot >= 0 && match(slot, request) == null) {
                             report(slot, request, null, "系统窗口操作失败");
                         }
+                        Throwable cause = failure.getCause();
+                        WorkspaceDiagnostics.info("native_command", "result=exception host=" + host
+                                + " slot=" + slot + " request=" + request
+                                + " type=" + failure.getClass().getSimpleName()
+                                + " cause=" + (cause == null ? "none" : cause.getClass().getSimpleName()));
                         Log.e(TAG, "Native workspace command failed, slot=" + slot, failure);
                     }
                 }
@@ -2015,9 +2275,38 @@ final class WorkspaceNativeSession {
             });
         }
 
+        @Override public void preserveCanvasForExchange(int firstSlot, long firstRequest, Rect firstFrame,
+                                                        int secondSlot, long secondRequest, Rect secondFrame) {
+            submit(-1, 0L, () -> {
+                Slot first = match(firstSlot, firstRequest);
+                Slot second = match(secondSlot, secondRequest);
+                if (first == second || first == pinnedWindow || second == pinnedWindow || !navigationActive
+                        || closing || returning != null || overview != null || !validFrame(firstFrame)
+                        || !validFrame(secondFrame) || first == null || first.task == null || first.releasing
+                        || second == null || second.task == null || second.releasing
+                        || platform.isNativeFreeformTask(first.task.container())
+                        || platform.isNativeFreeformTask(second.task.container())
+                        || !platform.isAttached(first.task) || !platform.isAttached(second.task)) return;
+                first.exchangeStart = new Rect(first.frame);
+                first.exchangeTarget = new Rect(firstFrame);
+                second.exchangeStart = new Rect(second.frame);
+                second.exchangeTarget = new Rect(secondFrame);
+                WorkspaceDiagnostics.info("workspace_exchange", "stage=hold_canvas host=" + host
+                        + " outgoing=" + first.index + "/" + first.request + "/" + first.task.id()
+                        + " incoming=" + second.index + "/" + second.request + "/" + second.task.id());
+                Log.i(TAG, "Retaining canvases for workspace exchange #" + first.task.id()
+                        + " and #" + second.task.id());
+            });
+        }
+
         @Override public synchronized void place(int[] indexes, long[] requests, List<Rect> frames,
                                                   int focus, boolean settled) {
-            Operation action = () -> WorkspaceNativeSession.this.place(indexes, requests, frames, focus, settled);
+            placeWithPinnedWindow(indexes, requests, frames, focus, settled, -1, -1);
+        }
+
+        @Override public synchronized void placeWithPinnedWindow(int[] indexes, long[] requests, List<Rect> frames,
+                                                                   int focus, boolean settled, int main, int pinned) {
+            Operation action = () -> WorkspaceNativeSession.this.place(indexes, requests, frames, focus, settled, main, pinned);
             if (settled) {
                 submit(-1, 0L, action);
                 return;
@@ -2091,12 +2380,15 @@ final class WorkspaceNativeSession {
 
         @Override public boolean supportsParkedReattachment() { return Binder.getCallingUid() == uid; }
 
+        @Override public boolean supportsPinnedWindow() { return Binder.getCallingUid() == uid && supportsPinnedWindow; }
+
         @Override public void dispatchBack() { submit(-1, 0L, WorkspaceNativeSession.this::dispatchBack); }
 
         @Override public void focusWorkspaceSettings() {
             submit(-1, 0L, () -> {
                 if (navigationActive && !closing && returning == null && overview == null
                         && platform.isWorkspaceFocused(host, nativeTasks())) {
+                    focusGeneration++;
                     platform.focusWorkspaceHost(host);
                 }
             });
@@ -2109,6 +2401,27 @@ final class WorkspaceNativeSession {
                 if (!nativeTasks().isEmpty()) applySurfaces();
                 platform.refreshWorkspaceInput();
                 Log.i(TAG, "Workspace all-window touch " + (enabled ? "enabled" : "disabled") + " for host #" + host);
+            });
+        }
+
+        @Override public void setDockPresentation(boolean enabled) {
+            submit(-1, 0L, () -> {
+                if (dockPresentation == enabled) return;
+                dockPresentation = enabled;
+                canvasPolicyChanged = true;
+                WorkspaceDiagnostics.info("dock_composition", "host=" + host + " enforceViewportCrop=" + enabled);
+            });
+        }
+
+        @Override public void deferCanvasForPinnedResize() {
+            submit(-1, 0L, () -> {
+                if (!navigationActive || closing || returning != null || !isVisibleTask(pinnedWindow)) return;
+                if (!deferringCanvasForPinnedResize) {
+                    deferringCanvasForPinnedResize = true;
+                    Log.i(TAG, "Keeping app canvases stable during pinned resize for host #" + host);
+                }
+                main.removeCallbacks(finishPinnedResize);
+                main.postDelayed(finishPinnedResize, 200L);
             });
         }
 
@@ -2157,6 +2470,21 @@ final class WorkspaceNativeSession {
             return true;
         }
 
+        @Override public boolean ownsEdgeBackGestureAt(float x, float y, long downTime) {
+            if (Binder.getCallingUid() != uid || !Float.isFinite(x) || !Float.isFinite(y)
+                    || x < 0f || y < 0f || !WorkspaceNativeSession.this.ownsEdgeBackGesture()) return false;
+            synchronized (platform.lock) {
+                String owner = platform.systemTouchOwnerAt(x, y);
+                if (owner != null) {
+                    WorkspaceDiagnostics.info("edge_back", "stage=yield owner=" + owner
+                            + " stream=" + downTime + " observer=launcher");
+                    return false;
+                }
+                if (downTime >= 0L) launcherEdgeDownTime = downTime;
+                return true;
+            }
+        }
+
         @Override public boolean isInputMethodTouch(float x, float y) {
             if (Binder.getCallingUid() != uid) return false;
             synchronized (platform.lock) {
@@ -2166,15 +2494,94 @@ final class WorkspaceNativeSession {
 
         @Override public List<WorkspaceRunningTask> getRunningTasks() {
             if (Binder.getCallingUid() != uid) return null;
+            boolean forDock;
             synchronized (platform.lock) {
                 if (closed || closing) return null;
+                forDock = dockPresentation;
             }
             long identity = Binder.clearCallingIdentity();
             try {
-                return platform.runningTasks(user);
+                return forDock ? platform.dockRunningTasks(user) : platform.runningTasks(user);
             } catch (ReflectiveOperationException | RuntimeException failure) {
                 Log.w(TAG, "Cannot read running tasks for workspace", failure);
                 return null;
+            } finally {
+                Binder.restoreCallingIdentity(identity);
+            }
+        }
+
+        @Override public android.hardware.HardwareBuffer captureDockPreview(
+                ComponentName component, int appUser, int preferredTaskId) {
+            if (Binder.getCallingUid() != uid || component == null || appUser < 0) return null;
+            String pkg = component.getPackageName();
+            if (WorkspaceWindowProtocol.APP.equals(pkg) || "android".equals(pkg)
+                    || "com.android.systemui".equals(pkg)) return null;
+            long identity = Binder.clearCallingIdentity();
+            try {
+                if (!platform.canDismissDockProfile(user, appUser)) return null;
+                final int taskId;
+                synchronized (platform.lock) {
+                    if (closed || closing || !navigationActive || !dockPresentation || returning != null
+                            || overview != null || !platform.isWorkspaceFocused(host, nativeTasks())) return null;
+                    taskId = platform.resolveDockTask(appUser, component, preferredTaskId, host);
+                    if (!platform.dockSnapshotAllowed(taskId, appUser, pkg, host)) return null;
+                }
+                android.hardware.HardwareBuffer buffer = platform.captureDockPreview(taskId);
+                synchronized (platform.lock) {
+                    if (closed || closing || !dockPresentation || returning != null
+                            || !platform.dockSnapshotAllowed(taskId, appUser, pkg, host)) return null;
+                }
+                return buffer;
+            } catch (ReflectiveOperationException | RuntimeException failure) {
+                WorkspaceDiagnostics.info("dock_preview", "stage=unavailable type=" + failure.getClass().getSimpleName());
+                return null;
+            } finally {
+                Binder.restoreCallingIdentity(identity);
+            }
+        }
+
+        @Override public int dismissDockTask(ComponentName component, int appUser, int preferredTaskId,
+                                            boolean forceStop) {
+            // Temporary hiding belongs to the Dock UI; never remove a task for that mode.
+            if (Binder.getCallingUid() != uid || component == null || appUser < 0 || !forceStop) return -1;
+            String packageName = component.getPackageName();
+            if (WorkspaceWindowProtocol.APP.equals(packageName) || "android".equals(packageName)
+                    || "com.android.systemui".equals(packageName)) return -1;
+            long identity = Binder.clearCallingIdentity();
+            int taskId = -1;
+            try {
+                if (!platform.canDismissDockProfile(user, appUser)) {
+                    WorkspaceDiagnostics.info("dock_dismiss", "stage=rejected reason=profile");
+                    return -1;
+                }
+                synchronized (platform.lock) {
+                    if (closed || closing || !navigationActive || !dockPresentation || returning != null
+                            || overview != null || !platform.isWorkspaceFocused(host, nativeTasks())) {
+                        WorkspaceDiagnostics.info("dock_dismiss", "stage=rejected reason=workspace_not_ready"
+                                + " preferred=" + preferredTaskId + " forceStop=" + forceStop);
+                        return -1;
+                    }
+                    taskId = platform.resolveDockTask(appUser, component, preferredTaskId, host);
+                    if (taskId < 0) {
+                        WorkspaceDiagnostics.info("dock_dismiss", "stage=rejected reason=no_unique_task"
+                                + " preferred=" + preferredTaskId + " forceStop=" + forceStop);
+                        return -1;
+                    }
+                    if (!platform.removeDockTaskWithoutKilling(taskId, appUser, packageName, host, forceStop)) {
+                        WorkspaceDiagnostics.info("dock_dismiss", "stage=rejected reason=remove_denied"
+                                + " task=" + taskId + " forceStop=" + forceStop);
+                        return -1;
+                    }
+                }
+                // AMS may acquire its own lock and call back into WM. Never force-stop under the WM lock.
+                if (forceStop) platform.forceStopDockApp(packageName, appUser);
+                WorkspaceDiagnostics.info("dock_dismiss", "stage=complete task=" + taskId
+                        + " forceStop=" + forceStop);
+                return taskId;
+            } catch (ReflectiveOperationException | RuntimeException failure) {
+                WorkspaceDiagnostics.info("dock_dismiss", "stage=failed task=" + taskId + " forceStop="
+                        + forceStop + " type=" + failure.getClass().getSimpleName());
+                return -1;
             } finally {
                 Binder.restoreCallingIdentity(identity);
             }
@@ -2251,6 +2658,12 @@ final class WorkspaceNativeSession {
     }
 
     private static final class Slot {
+        Rect exchangeStart;
+        Rect exchangeTarget;
+        float lastPublishedPinnedAspect;
+        WorkspaceLaunchReveal launchReveal;
+        long entryCanvasUntil;
+        String lastLaunchDiagnostic;
         final int index;
         final long request;
         final Rect frame;
@@ -2260,7 +2673,7 @@ final class WorkspaceNativeSession {
         ComponentName launchComponent;
         Object confirmationActivity;
         boolean choosesProfile;
-        Object reusedContainer;
+        Object launchedContainer;
         int launchUser;
         boolean cancelled;
         boolean releasing;

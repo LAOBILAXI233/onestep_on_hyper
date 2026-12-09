@@ -1,5 +1,6 @@
 package com.leaf.hyperdragshare.codex;
 
+import android.animation.ValueAnimator;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
@@ -42,6 +43,7 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 
 import com.hyper.onestep.BuildConfig;
+import com.hyper.onestep.R;
 import com.hyper.onestep.dragshare.HyperDragDropBridge;
 import com.hyper.onestep.util.RecentClipManager;
 import com.hyper.onestep.dragshare.HyperDragEntryReceiver;
@@ -72,6 +74,7 @@ final class DragShareController {
     private static final long MODERN_OVERLAY_EXIT_DURATION_MS = 220L;
     private static final long LINEAR_MENU_EXIT_DURATION_MS = 160L;
     private static final long PREVIEW_EXIT_DURATION_MS = 160L;
+    private static final long TRANSFER_STATION_DROP_DURATION_MS = 240L;
     private static final int MODERN_BOTTOM_MENU_SIDE_MARGIN_DP = 12;
     private static final int CIRCLE_EDGE_TRIGGER_DP = 76;
     private static final int CIRCLE_EDGE_SOFT_DISTANCE_DP = 180;
@@ -202,6 +205,7 @@ final class DragShareController {
     private ModernPreviewOverlayView modernPreviewView;
     private ModernOverlayWindow modernPreviewWindow;
     private WindowManager.LayoutParams previewParams;
+    private ValueAnimator transferStationAnimation;
     private int previewWidth;
     private int previewHeight;
     private boolean modernPreviewEnterStarted;
@@ -574,11 +578,21 @@ final class DragShareController {
                 @Override
                 public void onStaged(Uri uri) {
                     mainHandler.post(() -> {
+                        if (stagedSession.pendingTransfer) {
+                            storeTransferStationImage(uri, stagedSession.payload.mimeType());
+                            stagedSession.pendingTransfer = false;
+                            return;
+                        }
                         if (destroyed || stagedSession.cancelled) {
                             return;
                         }
                         stagedSession.stagedUri = uri;
-                        if (stagedSession.pendingTarget != null) {
+                        if (stagedSession.pendingDockDrop != null) {
+                            HyperDragDropBridge.DockImageDrop drop = stagedSession.pendingDockDrop;
+                            stagedSession.pendingDockDrop = null;
+                            drop.deliver(uri, ShareImageProvider.stagedFileFor(context, uri),
+                                    stagedSession.payload.mimeType());
+                        } else if (stagedSession.pendingTarget != null) {
                             launchPendingShare(stagedSession);
                         }
                     });
@@ -587,9 +601,15 @@ final class DragShareController {
                 @Override
                 public void onFailure(Throwable error) {
                     mainHandler.post(() -> {
+                        stagedSession.imageStagingFailed = true;
+                        if (stagedSession.pendingTransfer) {
+                            stagedSession.pendingTransfer = false;
+                            showTransferStationResult(false);
+                        }
                         if (!destroyed && !stagedSession.cancelled) {
                             log("image staging failed", error);
-                            if (stagedSession.pendingTarget != null) {
+                            if (stagedSession.pendingDockDrop != null || stagedSession.pendingTarget != null) {
+                                stagedSession.pendingDockDrop = null;
                                 showToast("图片准备失败");
                             }
                         }
@@ -1046,6 +1066,17 @@ final class DragShareController {
         lastX = x;
         lastY = y;
         updatePreviewPosition(x, y);
+        if (workspaceMode && (HyperDragDropBridge.handlesDockDrag(x, y)
+                || HyperDragDropBridge.transferStationAt(x, y, null))) {
+            if (isCircleStyle()) {
+                hideCircleMenu();
+                updateCirclePendingEdge(CircleMenuGeometry.EDGE_NONE);
+            } else {
+                hideLinearMenu();
+            }
+            HyperDragDropBridge.dragMoved(x, y);
+            return;
+        }
         if (!shareTargets.isEmpty()) {
             updateMenuPointer(x, y);
         }
@@ -1640,6 +1671,26 @@ final class DragShareController {
             afterDeactivate.run();
         }
 
+        if (workspaceMode && allowShare && finished != null) {
+            if (HyperDragDropBridge.handlesDockDrag(lastX, lastY)) {
+                if (finished.payload.isImage() && finished.stagedUri == null && !finished.imageStagingFailed) {
+                    finished.pendingDockDrop = HyperDragDropBridge.prepareDockImageDrop(lastX, lastY);
+                    if (finished.pendingDockDrop != null) {
+                        HyperDragDropBridge.dragEnded();
+                        notifySessionTeardownListener();
+                        removeGestureViews(true);
+                        return;
+                    }
+                }
+                finishGestureInWorkspace(finished);
+                return;
+            }
+            Rect station = new Rect();
+            if (HyperDragDropBridge.transferStationAt(lastX, lastY, station)) {
+                finishTransferStationDrop(finished, station);
+                return;
+            }
+        }
         if (workspaceMode && allowShare && target == null) {
             finishGestureInWorkspace(finished);
             return;
@@ -1659,6 +1710,33 @@ final class DragShareController {
         }
         notifySessionTeardownListener();
         removeGestureViews(true);
+    }
+
+    private void finishTransferStationDrop(Session finished, Rect station) {
+        boolean accepted = !finished.imageStagingFailed;
+        if (!accepted) {
+            showTransferStationResult(false);
+        } else if (!finished.payload.isImage()) {
+            RecentClipManager.getInstance(context).storeTransferredText(finished.payload.text);
+            showTransferStationResult(true);
+        } else if (finished.stagedUri != null) {
+            storeTransferStationImage(finished.stagedUri, finished.payload.mimeType());
+        } else {
+            finished.pendingTransfer = true;
+        }
+        HyperDragDropBridge.dragEnded(accepted);
+        notifySessionTeardownListener();
+        removeGestureViews(true, accepted ? station : null);
+    }
+
+    private void storeTransferStationImage(Uri uri, String mimeType) {
+        RecentClipManager.getInstance(context).storeTransferredAttachment(uri, mimeType, this::showTransferStationResult);
+    }
+
+    private void showTransferStationResult(boolean stored) {
+        if (!destroyed) {
+            showToast(context.getString(stored ? R.string.transfer_station_saved : R.string.transfer_station_save_failed));
+        }
     }
 
     private void finishGestureInWorkspace(Session finished) {
@@ -2069,6 +2147,10 @@ final class DragShareController {
     }
 
     private void removeGestureViews(boolean animatePreviewExit) {
+        removeGestureViews(animatePreviewExit, null);
+    }
+
+    private void removeGestureViews(boolean animatePreviewExit, Rect station) {
         if (targetQuery != null) {
             targetQuery.cancel(true);
             targetQuery = null;
@@ -2089,7 +2171,9 @@ final class DragShareController {
         for (View item : menuItems) {
             item.animate().cancel();
         }
-        if (animatePreviewExit && previewView != null) {
+        if (station != null) {
+            animatePreviewIntoTransferStation(station);
+        } else if (animatePreviewExit && previewView != null) {
             startPreviewExit(previewView, modernPreviewView, modernPreviewWindow);
         } else {
             removeOverlayView(previewView, modernPreviewView, modernPreviewWindow);
@@ -2140,6 +2224,59 @@ final class DragShareController {
         circleScrollDirection = 0;
         menuLeft = 0;
         menuWidth = 0;
+    }
+
+    private void animatePreviewIntoTransferStation(Rect station) {
+        removePendingPreviewExitImmediately();
+        View preview = previewView;
+        ModernPreviewOverlayView modernPreview = modernPreviewView;
+        ModernOverlayWindow modernWindow = modernPreviewWindow;
+        View card = modernWindow == null ? preview : modernWindow.decorView();
+        WindowManager.LayoutParams params = previewParams;
+        if (!ValueAnimator.areAnimatorsEnabled() || card == null || !card.isShown()
+                || card.getWidth() == 0 || card.getHeight() == 0 || params == null) {
+            removeOverlayView(preview, modernPreview, modernWindow);
+            HyperDragDropBridge.transferStationAnimationFinished();
+            return;
+        }
+
+        final int generation = ++previewExitGeneration;
+        exitingPreviewView = preview;
+        exitingModernPreviewView = modernPreview;
+        exitingModernPreviewWindow = modernWindow;
+
+        card.animate().cancel();
+        int[] origin = new int[2];
+        card.getLocationOnScreen(origin);
+        int startX = params.x;
+        int startY = params.y;
+        float travelX = station.exactCenterX() - origin[0] - card.getWidth() * card.getScaleX() / 2f;
+        float travelY = station.exactCenterY() - origin[1] - card.getHeight() * card.getScaleY() / 2f;
+        if (card.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL) travelX = -travelX;
+        final float offsetX = travelX;
+        final float startScaleX = card.getScaleX();
+        final float startScaleY = card.getScaleY();
+        final float startAlpha = card.getAlpha();
+        params.flags |= WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS;
+        transferStationAnimation = ValueAnimator.ofFloat(0f, 1f);
+        transferStationAnimation.setDuration(TRANSFER_STATION_DROP_DURATION_MS);
+        transferStationAnimation.setInterpolator(new DecelerateInterpolator(1.4f));
+        transferStationAnimation.addUpdateListener(animation -> {
+            float progress = (float) animation.getAnimatedValue();
+            params.x = startX + Math.round(offsetX * progress);
+            params.y = startY + Math.round(travelY * progress);
+            updateOverlayLayout(preview, modernWindow, params);
+            float scale = 1f - 0.88f * progress;
+            card.setScaleX(startScaleX * scale);
+            card.setScaleY(startScaleY * scale);
+            card.setAlpha(startAlpha * Math.min(1f, 2f * (1f - progress)));
+            if (progress >= 1f) {
+                transferStationAnimation = null;
+                finishPreviewExit(generation, preview, modernPreview, modernWindow);
+                HyperDragDropBridge.transferStationAnimationFinished();
+            }
+        });
+        transferStationAnimation.start();
     }
 
     private void removeOverlayView(
@@ -2232,6 +2369,11 @@ final class DragShareController {
 
     private void removePendingPreviewExitImmediately() {
         previewExitGeneration++;
+        if (transferStationAnimation != null) {
+            transferStationAnimation.cancel();
+            transferStationAnimation = null;
+            HyperDragDropBridge.transferStationAnimationFinished();
+        }
         View previewToRemove = exitingPreviewView;
         ModernPreviewOverlayView modernPreviewToRemove = exitingModernPreviewView;
         ModernOverlayWindow modernWindowToRemove = exitingModernPreviewWindow;
@@ -2455,6 +2597,9 @@ final class DragShareController {
         final CapturedContent payload;
         Uri stagedUri;
         ShareTarget pendingTarget;
+        HyperDragDropBridge.DockImageDrop pendingDockDrop;
+        boolean pendingTransfer;
+        boolean imageStagingFailed;
         boolean cancelled;
 
         Session(CapturedContent payload) {
